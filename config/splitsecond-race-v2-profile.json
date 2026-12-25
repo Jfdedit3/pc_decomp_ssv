@@ -1,0 +1,10 @@
+{
+  "profile": "splitsecond-race-v2.profdata",
+  "profile_sha256": "76c199e7697f53536cb7bc7b268d41882ab6f2a09e86e07916420a83e62b1c02",
+  "training": "BOOX, 2026-12-22: boot + menus + Downtown Central, about 190 s of race at ~50 ticks/s (gas held; steering, brake and PP1 during the last ~105 s; one crash with respawn); 30 FPS cap; GLES; no counter reset before the race",
+  "compiler": "Android NDK 30.0.16248370 clang 21.0.0",
+  "raw_profile_sha256": "10e067cd84a2517a9ccb80075e4717c103a202d5c1048d97084a15cbd497c930",
+  "source_module": "generated/splitsecond",
+  "instrumentation": "LLVM front-end instrumentation, serialized guest execution, lean x87 model (RECOMP_X87_LEAN) and skip_dead_debug_prints",
+  "summary": "Instrumentation level: Front-end\nTotal functions: 81203\nMaximum function count: 1424152717\nMaximum internal block count: 584882976\nTotal number of blocks: 2929778\nTotal count: 42770499686\n"
+}

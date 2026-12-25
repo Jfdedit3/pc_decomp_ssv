@@ -1,0 +1,457 @@
+{
+  "schema": 1,
+  "app": {
+    "label": "Split/Second",
+    "title": "Split/Second",
+    "subtitle": {"en": "The PC version on your phone", "ru": "ПК-версия на вашем телефоне", "de": "Die PC-Version auf deinem Handy", "pl": "Wersja PC na twoim telefonie", "fr": "La version PC sur votre téléphone", "it": "La versione PC sul tuo telefono", "es": "La versión de PC en tu teléfono"},
+    "logTag": "SplitSecond",
+    "storage": "SplitSecond",
+    "github": "phys-winner/pc_decomp_ssv",
+    "languages": ["en", "ru", "de", "pl", "fr", "it", "es"],
+    "hooks": "org.splitsecond.port.LauncherHooks",
+    "allFilesAccess": true,
+    "sharedUserData": true,
+    "downloadArchivePrefix": "split-second-game-data-md5_",
+    "performanceHud": false,
+    "autoLaunch": false,
+    "processes": {
+      "launcher": ":launcher"
+    },
+    "localNetwork": true
+  },
+  "theme": {
+    "background": [
+      "#351710",
+      "#180C09",
+      "#070404"
+    ],
+    "card": "#EB1D100C",
+    "cardStroke": "#6EE07840",
+    "cell": "#35211A",
+    "accent": "#F08048",
+    "accentDark": "#A84020",
+    "primaryFill": "#482015",
+    "playGlow": "#F08048",
+    "playParticles": "#FFE0B0",
+    "text": "#FFFFFF",
+    "muted": "#C8B4AA",
+    "error": "#FF7D6E",
+    "titleFont": "sans-serif-medium"
+  },
+  "distributions": [
+    {
+      "id": "splitsecond",
+      "title": "Split/Second",
+      "version": "0.1-dev",
+      "activity": "org.splitsecond.port.GameActivity",
+      "intro": {"default": true},
+      "renderers": [
+        "gles"
+      ],
+      "parts": [
+        {
+          "id": "game",
+          "title": {"en": "The game (required)", "ru": "Сама игра (обязательно)", "de": "Das Spiel (erforderlich)", "pl": "Gra (wymagana)", "fr": "Le jeu (obligatoire)", "it": "Il gioco (obbligatorio)", "es": "El juego (obligatorio)"},
+          "folder": "{storage}/game",
+          "fixed": true,
+          "mount": true,
+          "marker": "ssversion.ini",
+          "required": [
+            "ssversion.ini",
+            "data/resident.ark"
+          ],
+          "needed": [
+            "data/",
+            "ssversion.ini",
+            "lang.ini",
+            "SplitSecond.params",
+            "_save.sav"
+          ]
+        },
+        {
+          "id": "quarry",
+          "title": {"en": "Quarry add-on (Quarry, Minepit Park, 11 cars)", "ru": "Дополнение Quarry (Quarry, Minepit Park, 11 машин)", "de": "Erweiterung Quarry (Quarry, Minepit Park, 11 Autos)", "pl": "Dodatek Quarry (Quarry, Minepit Park, 11 aut)", "fr": "Extension Quarry (Quarry, Minepit Park, 11 voitures)", "it": "Espansione Quarry (Quarry, Minepit Park, 11 auto)", "es": "Contenido Quarry (Quarry, Minepit Park, 11 coches)"},
+          "folder": "{storage}/game",
+          "fixed": true,
+          "mount": true,
+          "optional": true,
+          "marker": "data/environments/levels/Quarry.ark",
+          "required": [
+            "data/environments/levels/Quarry.ark",
+            "data/environments/levels/Nem_Quarry.ark",
+            "data/environments/levels/Quarry/Sectors/Quarry.static.ark",
+            "data/environments/levels/Quarry/Sectors/Quarry.stream.ark",
+            "data/environments/levels/Nem_Quarry/Sectors/Nem_Quarry.Static.ark",
+            "data/environments/levels/Nem_Quarry/Sectors/Nem_Quarry.Stream.ark",
+            "data/QuarryPowerplays.ark",
+            "data/Nem_QuarryPowerplays.ark",
+            "data/audio/release/locales/quarry/quarry_Streamed.fsb"
+          ],
+          "needed": [
+            "data/environments/levels/Quarry.ark",
+            "data/environments/levels/Nem_Quarry.ark",
+            "data/environments/levels/Quarry/Sectors/Quarry.static.ark",
+            "data/environments/levels/Quarry/Sectors/Quarry.stream.ark",
+            "data/environments/levels/Nem_Quarry/Sectors/Nem_Quarry.Static.ark",
+            "data/environments/levels/Nem_Quarry/Sectors/Nem_Quarry.Stream.ark",
+            "data/QuarryPowerplays.ark",
+            "data/Nem_QuarryPowerplays.ark",
+            "data/audio/release/locales/quarry/quarry_Streamed.fsb"
+          ],
+          "sizes": {
+            "data/environments/levels/Quarry.ark": 47410611,
+            "data/environments/levels/Nem_Quarry.ark": 33683310,
+            "data/environments/levels/Quarry/Sectors/Quarry.static.ark": 20865504,
+            "data/environments/levels/Quarry/Sectors/Quarry.stream.ark": 154604130,
+            "data/environments/levels/Nem_Quarry/Sectors/Nem_Quarry.Static.ark": 11436500,
+            "data/environments/levels/Nem_Quarry/Sectors/Nem_Quarry.Stream.ark": 67143176,
+            "data/QuarryPowerplays.ark": 18577756,
+            "data/Nem_QuarryPowerplays.ark": 921728,
+            "data/audio/release/locales/quarry/quarry_Streamed.fsb": 4262272
+          }
+        }
+      ]
+    }
+  ],
+  "renderers": {
+    "default": "gles",
+    "modes": [
+      {
+        "id": "gles",
+        "kind": "gles",
+        "gles": "3.0",
+        "textureCache": "read",
+        "title": "OpenGL ES",
+        "description": {"en": "The port's own renderer.", "ru": "Собственный рендерер порта.", "de": "Der eigene Renderer der Portierung.", "pl": "Własny renderer portu.", "fr": "Le moteur de rendu propre au portage.", "it": "Il renderer proprio del port.", "es": "El renderizador propio del port."}
+      }
+    ]
+  },
+  "textures": {
+    "backend": "org.splitsecond.port.SplitSecondTextureBackend",
+    "separateCache": true,
+    "formats": ["DXT1", "DXT4", "DXT5"],
+    "convertFormats": ["DXT4", "DXT5"],
+    "astcFormats": ["ASTC_4x4"],
+    "etc2Formats": [],
+    "hint": {"en": "The formats of the game’s textures, and what the port does with each of them on this phone.", "ru": "Форматы текстур игры и что порт делает с каждым из них на этом телефоне.", "de": "Die Formate der Spieltexturen und was der Port auf diesem Handy damit macht.", "pl": "Formaty tekstur gry i co port robi z każdym z nich na tym telefonie.", "fr": "Les formats des textures du jeu et ce que le port en fait sur ce téléphone.", "it": "I formati delle texture del gioco e cosa ne fa il port su questo telefono.", "es": "Los formatos de las texturas del juego y qué hace el port con cada uno en este teléfono."},
+    "atLoad": {"en": "This graphics chip does not read the game’s textures directly. The port converts them while the game loads.", "ru": "Видеочип не читает текстуры игры напрямую. Порт преобразует их при загрузке.", "de": "Dieser Grafikchip liest die Texturen des Spiels nicht direkt. Der Port wandelt sie beim Laden um.", "pl": "Ten układ graficzny nie czyta tekstur gry bezpośrednio. Port zamienia je podczas wczytywania.", "fr": "Cette puce graphique ne lit pas directement les textures du jeu. Le port les convertit pendant le chargement.", "it": "Questo chip grafico non legge direttamente le texture del gioco. Il port le converte durante il caricamento.", "es": "Este chip gráfico no lee directamente las texturas del juego. El port las convierte durante la carga."},
+    "conversionNote": {"en": "Not needed to play. A conversion in advance makes soft transparent edges more exact; the game does not load faster. The game’s own files stay unchanged.", "ru": "Для игры не нужно. Конвертация заранее точнее сохраняет полупрозрачные края; загрузка быстрее не станет. Файлы самой игры не меняются.", "de": "Zum Spielen nicht nötig. Eine Umwandlung im Voraus macht weiche durchsichtige Ränder genauer; das Spiel lädt nicht schneller. Die Spieldateien bleiben unverändert.", "pl": "Nie jest potrzebna do gry. Konwersja z wyprzedzeniem dokładniej oddaje półprzezroczyste krawędzie; gra nie wczytuje się szybciej. Pliki gry pozostają bez zmian.", "fr": "Inutile pour jouer. Une conversion à l’avance rend les bords translucides plus précis ; le jeu ne se charge pas plus vite. Les fichiers du jeu restent inchangés.", "it": "Non serve per giocare. La conversione in anticipo rende più precisi i bordi semitrasparenti; il gioco non si carica più in fretta. I file del gioco non cambiano.", "es": "No hace falta para jugar. La conversión previa hace más exactos los bordes translúcidos; el juego no carga más rápido. Los archivos del juego no cambian."},
+    "contents": [
+      {"title": "DXT1", "count": 4188, "bytes": 413000000, "uses": [
+        {"needs": ["DXT1"], "text": {"en": "The graphics chip draws it as it is.", "ru": "Видеочип рисует его как есть.", "de": "Der Grafikchip zeichnet es direkt.", "pl": "Układ graficzny rysuje go bezpośrednio.", "fr": "La puce graphique l’affiche tel quel.", "it": "Il chip grafico lo disegna così com’è.", "es": "El chip gráfico lo dibuja tal cual."}},
+        {"needs": ["ASTC_4x4"], "text": {"en": "Converted to ASTC while the game loads, without a visible difference.", "ru": "При загрузке преобразуется в ASTC без видимой разницы.", "de": "Wird beim Laden in ASTC umgewandelt, ohne sichtbaren Unterschied.", "pl": "Podczas wczytywania zamieniany na ASTC bez widocznej różnicy.", "fr": "Converti en ASTC pendant le chargement, sans différence visible.", "it": "Convertito in ASTC durante il caricamento, senza differenze visibili.", "es": "Se convierte a ASTC durante la carga, sin diferencia visible."}},
+        {"text": {"en": "Unpacked while the game loads. That takes several times the memory, so the largest textures lose detail.", "ru": "При загрузке распаковывается. Памяти уходит в несколько раз больше, поэтому самые большие текстуры теряют детали.", "de": "Wird beim Laden entpackt. Das braucht ein Mehrfaches an Speicher, darum verlieren die größten Texturen Details.", "pl": "Podczas wczytywania rozpakowywany. Zajmuje to kilka razy więcej pamięci, więc największe tekstury tracą szczegóły.", "fr": "Décompressé pendant le chargement. Il faut plusieurs fois plus de mémoire, les plus grandes textures perdent donc des détails.", "it": "Decompresso durante il caricamento. Serve molta più memoria, quindi le texture più grandi perdono dettagli.", "es": "Se descomprime durante la carga. Ocupa varias veces más memoria, así que las texturas más grandes pierden detalle."}}
+      ]},
+      {"title": "DXT4, DXT5", "count": 3386, "bytes": 465000000, "uses": [
+        {"needs": ["DXT5"], "text": {"en": "The graphics chip draws it as it is.", "ru": "Видеочип рисует его как есть.", "de": "Der Grafikchip zeichnet es direkt.", "pl": "Układ graficzny rysuje go bezpośrednio.", "fr": "La puce graphique l’affiche tel quel.", "it": "Il chip grafico lo disegna così com’è.", "es": "El chip gráfico lo dibuja tal cual."}},
+        {"needs": ["ATC"], "text": {"en": "Converted to ATC while the game loads.", "ru": "При загрузке преобразуется в ATC.", "de": "Wird beim Laden in ATC umgewandelt.", "pl": "Podczas wczytywania zamieniany na ATC.", "fr": "Converti en ATC pendant le chargement.", "it": "Convertito in ATC durante il caricamento.", "es": "Se convierte a ATC durante la carga."}},
+        {"needs": ["ASTC_4x4"], "text": {"en": "Converted to ASTC while the game loads; soft transparent edges become slightly coarser.", "ru": "При загрузке преобразуется в ASTC; полупрозрачные края становятся чуть грубее.", "de": "Wird beim Laden in ASTC umgewandelt; weiche durchsichtige Ränder werden etwas gröber.", "pl": "Podczas wczytywania zamieniany na ASTC; półprzezroczyste krawędzie są nieco mniej dokładne.", "fr": "Converti en ASTC pendant le chargement ; les bords translucides sont un peu moins fins.", "it": "Convertito in ASTC durante il caricamento; i bordi semitrasparenti sono un po’ meno precisi.", "es": "Se convierte a ASTC durante la carga; los bordes translúcidos quedan algo menos finos."}},
+        {"text": {"en": "Unpacked while the game loads. That takes several times the memory, so the largest textures lose detail.", "ru": "При загрузке распаковывается. Памяти уходит в несколько раз больше, поэтому самые большие текстуры теряют детали.", "de": "Wird beim Laden entpackt. Das braucht ein Mehrfaches an Speicher, darum verlieren die größten Texturen Details.", "pl": "Podczas wczytywania rozpakowywany. Zajmuje to kilka razy więcej pamięci, więc największe tekstury tracą szczegóły.", "fr": "Décompressé pendant le chargement. Il faut plusieurs fois plus de mémoire, les plus grandes textures perdent donc des détails.", "it": "Decompresso durante il caricamento. Serve molta più memoria, quindi le texture più grandi perdono dettagli.", "es": "Se descomprime durante la carga. Ocupa varias veces más memoria, así que las texturas más grandes pierden detalle."}}
+      ]},
+      {"title": {"en": "Without compression", "ru": "Без сжатия", "de": "Ohne Kompression", "pl": "Bez kompresji", "fr": "Sans compression", "it": "Senza compressione", "es": "Sin compresión"}, "count": 263, "bytes": 299000000, "uses": [
+        {"text": {"en": "Used as it is.", "ru": "Используется как есть.", "de": "Wird unverändert benutzt.", "pl": "Używane bez zmian.", "fr": "Utilisé tel quel.", "it": "Usato così com’è.", "es": "Se usa tal cual."}}
+      ]}
+    ]
+  },
+  "hints": {
+    "gameFiles": {"en": "Choose the folder of the PC game. The Quarry add-on is part of this copy: its line only shows whether its files are there.", "ru": "Выберите папку с игрой для ПК. Дополнение Quarry входит в эту копию: его строка лишь показывает, на месте ли файлы.", "de": "Wähle den Ordner des PC-Spiels. Die Erweiterung Quarry gehört zu dieser Kopie; ihre Zeile zeigt nur, ob die Dateien da sind.", "pl": "Wskaż folder gry na PC. Dodatek Quarry jest częścią tej kopii: jego wiersz pokazuje tylko, czy pliki są na miejscu.", "fr": "Choisissez le dossier du jeu PC. L’extension Quarry fait partie de cette copie : sa ligne indique seulement si ses fichiers sont là.", "it": "Scegli la cartella del gioco per PC. L’espansione Quarry fa parte di questa copia: la sua riga indica solo se i file ci sono.", "es": "Elige la carpeta del juego de PC. El contenido Quarry forma parte de esta copia: su línea solo indica si están sus archivos."},
+    "options": {"en": "Steering and the buttons on the screen are set inside the game. Everything here works from the next start of the game.", "ru": "Руление и кнопки на экране настраиваются в самой игре. Всё, что здесь, действует со следующего запуска игры.", "de": "Lenkung und Bildschirmtasten stellst du im Spiel ein. Alles hier gilt ab dem nächsten Start des Spiels.", "pl": "Kierowanie i przyciski ekranowe ustawia się w samej grze. Wszystko tutaj działa od następnego uruchomienia gry.", "fr": "La direction et les boutons à l’écran se règlent dans le jeu. Tout ce qui est ici s’applique au prochain lancement.", "it": "Sterzo e pulsanti sullo schermo si regolano nel gioco. Tutto ciò che è qui vale dal prossimo avvio.", "es": "La dirección y los botones en pantalla se ajustan dentro del juego. Todo lo de aquí se aplica en el próximo inicio."}
+  },
+  "sections": [
+    {"id": "picture", "title": {"en": "Picture and speed", "ru": "Картинка и скорость", "de": "Bild und Tempo", "pl": "Obraz i płynność", "fr": "Image et fluidité", "it": "Immagine e fluidità", "es": "Imagen y fluidez"}},
+    {"id": "sound", "title": {"en": "Sound", "ru": "Звук", "de": "Ton", "pl": "Dźwięk", "fr": "Son", "it": "Audio", "es": "Sonido"}},
+    {"id": "game", "title": {"en": "Game", "ru": "Игра", "de": "Spiel", "pl": "Gra", "fr": "Jeu", "it": "Gioco", "es": "Juego"}},
+    {"id": "controls", "title": {"en": "Controls", "ru": "Управление", "de": "Steuerung", "pl": "Sterowanie", "fr": "Commandes", "it": "Comandi", "es": "Controles"}},
+    {"id": "extras", "title": {"en": "Extras and cheats", "ru": "Дополнительно и читы", "de": "Extras und Cheats", "pl": "Dodatki i kody", "fr": "Extras et triches", "it": "Extra e trucchi", "es": "Extras y trucos"}}
+  ],
+  "options": [
+    {
+      "key": "fps_limit", "type": "choice", "default": "60", "section": "picture", "live": false,
+      "title": {"en": "Frame rate limit", "ru": "Ограничение частоты кадров", "de": "Obergrenze der Bildrate", "pl": "Limit klatek na sekundę", "fr": "Limite d’images par seconde", "it": "Limite di fotogrammi al secondo", "es": "Límite de fotogramas por segundo"},
+      "short": {"en": "Frame rate", "ru": "Частота кадров", "de": "Bildrate", "pl": "Płynność", "fr": "Images/s", "it": "Fotogrammi", "es": "Fotogramas"},
+      "hint": {"en": "The game never draws more frames per second than this. A phone that can not keep 60 runs more evenly at 30 or 40.", "ru": "Больше кадров в секунду игра рисовать не будет. Если телефон не держит 60, при 30 или 40 движение ровнее.", "de": "Mehr Bilder pro Sekunde zeichnet das Spiel nicht. Schafft das Handy keine 60, läuft es mit 30 oder 40 gleichmäßiger.", "pl": "Gra nie narysuje więcej klatek na sekundę. Jeśli telefon nie utrzymuje 60, ruch jest równiejszy przy 30 lub 40.", "fr": "Le jeu n’affiche jamais plus d’images par seconde. Si le téléphone ne tient pas 60, le mouvement est plus régulier à 30 ou 40.", "it": "Il gioco non disegna mai più fotogrammi al secondo di così. Se il telefono non regge 60, a 30 o 40 il movimento è più regolare.", "es": "El juego nunca dibuja más fotogramas por segundo. Si el teléfono no mantiene 60, el movimiento es más uniforme a 30 o 40."},
+      "choices": [
+        {"value": "30", "title": {"en": "30 (as in the original)", "ru": "30 (как в оригинале)", "de": "30 (wie im Original)", "pl": "30 (jak w oryginale)", "fr": "30 (comme l’original)", "it": "30 (come nell’originale)", "es": "30 (como en el original)"}},
+        {"value": "40", "title": "40"},
+        {"value": "45", "title": "45"},
+        {"value": "50", "title": "50"},
+        {"value": "60", "title": {"en": "60 (smoothest)", "ru": "60 (самое плавное)", "de": "60 (am flüssigsten)", "pl": "60 (najpłynniej)", "fr": "60 (le plus fluide)", "it": "60 (il più fluido)", "es": "60 (lo más fluido)"}}
+      ]
+    },
+    {
+      "key": "render_scale", "type": "choice", "default": "auto", "section": "picture", "live": true,
+      "title": {"en": "Resolution of the 3D picture", "ru": "Разрешение 3D-картинки", "de": "Auflösung des 3D-Bildes", "pl": "Rozdzielczość obrazu 3D", "fr": "Résolution de l’image 3D", "it": "Risoluzione dell’immagine 3D", "es": "Resolución de la imagen 3D"},
+      "short": {"en": "Resolution", "ru": "Разрешение", "de": "Auflösung", "pl": "Rozdzielczość", "fr": "Résolution", "it": "Risoluzione", "es": "Resolución"},
+      "hint": {"en": "Higher: a sharper track and cars, fewer frames per second. Text and icons always stay sharp.", "ru": "Выше: трасса и машины чётче, но кадров в секунду меньше. Текст и значки всегда остаются чёткими.", "de": "Höher: Strecke und Autos werden schärfer, die Bildrate sinkt. Text und Symbole bleiben immer scharf.", "pl": "Wyżej: ostrzejsza trasa i samochody, ale mniej klatek na sekundę. Tekst i ikony zawsze pozostają ostre.", "fr": "Plus haut : piste et voitures plus nettes, mais moins d’images par seconde. Les textes et les icônes restent toujours nets.", "it": "Più alta: pista e auto più nitide, ma meno fotogrammi al secondo. Testi e icone restano sempre nitidi.", "es": "Más alta: pista y coches más nítidos, pero menos fotogramas por segundo. Los textos y los iconos siempre se ven nítidos."},
+      "choices": [
+        {"value": "auto", "title": {"en": "Automatic", "ru": "Автоматически", "de": "Automatisch", "pl": "Automatycznie", "fr": "Automatique", "it": "Automatica", "es": "Automática"}},
+        {"value": "50", "title": "50 %"},
+        {"value": "60", "title": "60 %"},
+        {"value": "70", "title": "70 %"},
+        {"value": "80", "title": "80 %"},
+        {"value": "90", "title": "90 %"},
+        {"value": "100", "title": {"en": "100 % (every pixel of the screen)", "ru": "100 % (каждый пиксель экрана)", "de": "100 % (jeder Pixel des Bildschirms)", "pl": "100 % (każdy piksel ekranu)", "fr": "100 % (chaque pixel de l’écran)", "it": "100 % (ogni pixel dello schermo)", "es": "100 % (cada píxel de la pantalla)"}}
+      ]
+    },
+    {
+      "key": "graphics_quality", "type": "choice", "default": "1", "section": "picture", "live": false,
+      "title": {"en": "Graphics quality", "ru": "Качество графики", "de": "Grafikqualität", "pl": "Jakość grafiki", "fr": "Qualité graphique", "it": "Qualità grafica", "es": "Calidad gráfica"},
+      "short": {"en": "Graphics", "ru": "Графика", "de": "Grafik", "pl": "Grafika", "fr": "Graphismes", "it": "Grafica", "es": "Gráficos"},
+      "hint": {"en": "The game's own four levels: each one adds effects and lowers the frame rate.", "ru": "Четыре уровня самой игры: каждый добавляет эффекты и снижает частоту кадров.", "de": "Die vier Stufen des Spiels: Jede bringt mehr Effekte und weniger Bilder pro Sekunde.", "pl": "Cztery poziomy samej gry: każdy dodaje efekty i obniża liczbę klatek.", "fr": "Les quatre niveaux du jeu : chacun ajoute des effets et réduit la fluidité.", "it": "I quattro livelli del gioco: ognuno aggiunge effetti e riduce la fluidità.", "es": "Los cuatro niveles del propio juego: cada uno añade efectos y resta fluidez."},
+      "choices": [
+        {"value": "0", "title": {"en": "Low (fastest)", "ru": "Низкое (самое быстрое)", "de": "Niedrig (am schnellsten)", "pl": "Niska (najszybciej)", "fr": "Basse (la plus rapide)", "it": "Bassa (la più veloce)", "es": "Baja (la más rápida)"},
+         "hint": {"en": "No shadows of the sun and lamps, no flares, no motion blur. The highest frame rate.", "ru": "Без теней от солнца и ламп, без бликов и размытия в движении. Самая высокая частота кадров.", "de": "Ohne Schatten von Sonne und Lampen, ohne Lichtreflexe und Bewegungsunschärfe. Die höchste Bildrate.", "pl": "Bez cieni od słońca i lamp, bez odblasków i rozmycia w ruchu. Największa płynność.", "fr": "Sans ombres du soleil et des lampes, sans halos ni flou de mouvement. La meilleure fluidité.", "it": "Senza ombre del sole e delle luci, senza riflessi né sfocatura di movimento. La massima fluidità.", "es": "Sin sombras del sol ni de las lámparas, sin destellos ni desenfoque de movimiento. La mayor fluidez."}},
+        {"value": "1", "title": {"en": "Medium", "ru": "Среднее", "de": "Mittel", "pl": "Średnia", "fr": "Moyenne", "it": "Media", "es": "Media"},
+         "hint": {"en": "Adds shadows, the flares of lamps and explosions, and more detail on objects.", "ru": "Добавляет тени, блики ламп и взрывов и более детальные объекты.", "de": "Dazu kommen Schatten, das Leuchten von Lampen und Explosionen und mehr Details an Objekten.", "pl": "Dodaje cienie, odblaski lamp i wybuchów oraz więcej szczegółów obiektów.", "fr": "Ajoute les ombres, les halos des lampes et des explosions et des objets plus détaillés.", "it": "Aggiunge le ombre, i bagliori di luci ed esplosioni e oggetti più dettagliati.", "es": "Añade sombras, destellos de lámparas y explosiones y objetos más detallados."}},
+        {"value": "2", "title": {"en": "High", "ru": "Высокое", "de": "Hoch", "pl": "Wysoka", "fr": "Haute", "it": "Alta", "es": "Alta"},
+         "hint": {"en": "Also adds finer shadows, the lens flare of the sun, motion blur and a sharp road in the distance.", "ru": "Добавляет ещё более чёткие тени, блик солнца, размытие в движении и чёткую дорогу вдали.", "de": "Dazu kommen feinere Schatten, die Blendenflecke der Sonne, Bewegungsunschärfe und eine scharfe Straße in der Ferne.", "pl": "Dodaje też dokładniejsze cienie, odblask słońca, rozmycie w ruchu i ostrą drogę w oddali.", "fr": "Ajoute aussi des ombres plus fines, le halo du soleil, le flou de mouvement et une route nette au loin.", "it": "Aggiunge anche ombre più fini, il riflesso del sole, la sfocatura di movimento e una strada nitida in lontananza.", "es": "Añade también sombras más finas, el destello del sol, desenfoque de movimiento y una carretera nítida a lo lejos."}},
+        {"value": "3", "title": {"en": "Very high", "ru": "Очень высокое", "de": "Sehr hoch", "pl": "Bardzo wysoka", "fr": "Très haute", "it": "Molto alta", "es": "Muy alta"},
+         "hint": {"en": "The picture of High, drawn at twice the width and height. Only for very fast phones.", "ru": "То же, что «Высокое», но всё рисуется в двойном размере по ширине и высоте. Только для очень быстрых телефонов.", "de": "Das Bild von Hoch, in doppelter Breite und Höhe gezeichnet. Nur für sehr schnelle Handys.", "pl": "Obraz jak w Wysokiej, rysowany w podwójnej szerokości i wysokości. Tylko dla bardzo szybkich telefonów.", "fr": "L’image de Haute, dessinée en double largeur et hauteur. Seulement pour les téléphones très rapides.", "it": "L’immagine di Alta, disegnata al doppio di larghezza e altezza. Solo per telefoni molto veloci.", "es": "La imagen de Alta, dibujada al doble de ancho y alto. Solo para teléfonos muy rápidos."}}
+      ]
+    },
+    {
+      "key": "aspect", "type": "choice", "default": "device", "section": "picture", "live": false,
+      "title": {"en": "Picture shape", "ru": "Формат картинки", "de": "Bildformat", "pl": "Kształt obrazu", "fr": "Format de l’image", "it": "Formato dell’immagine", "es": "Formato de la imagen"},
+      "short": {"en": "Picture shape", "ru": "Формат картинки", "de": "Bildformat", "pl": "Kształt obrazu", "fr": "Format image", "it": "Formato", "es": "Formato"},
+      "hint": {"en": "Narrower shapes leave black bars at the sides.", "ru": "При узких форматах по бокам остаются чёрные полосы.", "de": "Schmalere Formate lassen seitlich schwarze Ränder.", "pl": "Węższe formaty zostawiają czarne pasy po bokach.", "fr": "Les formats plus étroits laissent des bandes noires sur les côtés.", "it": "I formati più stretti lasciano bande nere ai lati.", "es": "Los formatos más estrechos dejan bandas negras a los lados."},
+      "choices": [
+        {"value": "device", "title": {"en": "Whole screen", "ru": "Весь экран", "de": "Ganzer Bildschirm", "pl": "Cały ekran", "fr": "Tout l’écran", "it": "Tutto lo schermo", "es": "Pantalla completa"}},
+        {"value": "16:9", "title": {"en": "16:9 (widescreen TV)", "ru": "16:9 (широкий телевизор)", "de": "16:9 (Breitbild)", "pl": "16:9 (telewizor panoramiczny)", "fr": "16:9 (téléviseur large)", "it": "16:9 (TV panoramica)", "es": "16:9 (televisor panorámico)"}},
+        {"value": "5:4", "title": {"en": "5:4 (old monitor)", "ru": "5:4 (старый монитор)", "de": "5:4 (alter Monitor)", "pl": "5:4 (stary monitor)", "fr": "5:4 (ancien écran)", "it": "5:4 (vecchio monitor)", "es": "5:4 (monitor antiguo)"}}
+      ]
+    },
+    {
+      "key": "field_of_view", "type": "choice", "default": "100", "section": "picture", "live": true,
+      "title": {"en": "Field of view while driving", "ru": "Угол обзора во время езды", "de": "Sichtfeld beim Fahren", "pl": "Pole widzenia podczas jazdy", "fr": "Champ de vision en conduite", "it": "Campo visivo durante la guida", "es": "Campo de visión al conducir"},
+      "short": {"en": "Field of view", "ru": "Угол обзора", "de": "Sichtfeld", "pl": "Pole widzenia", "fr": "Champ de vision", "it": "Campo visivo", "es": "Campo de visión"},
+      "hint": {"en": "More: you see more of the road and the speed feels higher; the frame rate can drop a little.", "ru": "Больше: видно больше дороги, скорость ощущается сильнее; частота кадров может немного снизиться.", "de": "Mehr: Du siehst mehr von der Strecke und das Tempo wirkt höher; die Bildrate kann etwas sinken.", "pl": "Więcej: widać większą część trasy, a prędkość wydaje się większa; płynność może nieco spaść.", "fr": "Plus : on voit davantage la route et la vitesse paraît plus grande ; la fluidité peut baisser un peu.", "it": "Di più: si vede più strada e la velocità sembra maggiore; la fluidità può calare un po’.", "es": "Más: se ve más carretera y la velocidad parece mayor; la fluidez puede bajar un poco."},
+      "choices": [
+        {"value": "80", "title": {"en": "80 %", "ru": "80 %", "de": "80 %", "pl": "80 %", "fr": "80 %", "it": "80 %", "es": "80 %"}},
+        {"value": "85", "title": {"en": "85 %", "ru": "85 %", "de": "85 %", "pl": "85 %", "fr": "85 %", "it": "85 %", "es": "85 %"}},
+        {"value": "90", "title": {"en": "90 %", "ru": "90 %", "de": "90 %", "pl": "90 %", "fr": "90 %", "it": "90 %", "es": "90 %"}},
+        {"value": "95", "title": {"en": "95 %", "ru": "95 %", "de": "95 %", "pl": "95 %", "fr": "95 %", "it": "95 %", "es": "95 %"}},
+        {"value": "100", "title": {"en": "100 % (as in the original)", "ru": "100 % (как в оригинале)", "de": "100 % (wie im Original)", "pl": "100 % (jak w oryginale)", "fr": "100 % (comme l’original)", "it": "100 % (come l’originale)", "es": "100 % (como el original)"}},
+        {"value": "105", "title": {"en": "105 %", "ru": "105 %", "de": "105 %", "pl": "105 %", "fr": "105 %", "it": "105 %", "es": "105 %"}},
+        {"value": "110", "title": {"en": "110 %", "ru": "110 %", "de": "110 %", "pl": "110 %", "fr": "110 %", "it": "110 %", "es": "110 %"}},
+        {"value": "115", "title": {"en": "115 %", "ru": "115 %", "de": "115 %", "pl": "115 %", "fr": "115 %", "it": "115 %", "es": "115 %"}},
+        {"value": "120", "title": {"en": "120 %", "ru": "120 %", "de": "120 %", "pl": "120 %", "fr": "120 %", "it": "120 %", "es": "120 %"}},
+        {"value": "125", "title": {"en": "125 %", "ru": "125 %", "de": "125 %", "pl": "125 %", "fr": "125 %", "it": "125 %", "es": "125 %"}},
+        {"value": "130", "title": {"en": "130 %", "ru": "130 %", "de": "130 %", "pl": "130 %", "fr": "130 %", "it": "130 %", "es": "130 %"}}
+      ]
+    },
+    {
+      "key": "parallel_threads", "type": "choice", "default": "1", "section": "picture", "live": false,
+      "title": {"en": "Several processor cores", "ru": "Несколько ядер процессора", "de": "Mehrere Prozessorkerne", "pl": "Kilka rdzeni procesora", "fr": "Plusieurs cœurs du processeur", "it": "Più core del processore", "es": "Varios núcleos del procesador"},
+      "short": {"en": "Processor cores", "ru": "Ядра процессора", "de": "Prozessorkerne", "pl": "Rdzenie procesora", "fr": "Cœurs du CPU", "it": "Core della CPU", "es": "Núcleos de CPU"},
+      "hint": {"en": "Drawing, physics and the race itself are worked out side by side. Turn it off only if the game becomes unstable.", "ru": "Картинка, физика и сама гонка считаются одновременно. Выключать стоит, только если игра работает нестабильно.", "de": "Bild, Physik und Rennen werden gleichzeitig berechnet. Nur ausschalten, wenn das Spiel instabil läuft.", "pl": "Obraz, fizyka i sam wyścig są liczone równocześnie. Wyłącz tylko, gdy gra działa niestabilnie.", "fr": "L’image, la physique et la course sont calculées en même temps. À désactiver seulement si le jeu devient instable.", "it": "Immagine, fisica e gara vengono calcolate insieme. Disattivare solo se il gioco diventa instabile.", "es": "La imagen, la física y la carrera se calculan a la vez. Desactívalo solo si el juego se vuelve inestable."},
+      "choices": [
+        {"value": "1", "title": {"en": "On (higher frame rate)", "ru": "Вкл (больше кадров в секунду)", "de": "Ein (höhere Bildrate)", "pl": "Wł. (więcej klatek)", "fr": "Activé (plus fluide)", "it": "Sì (più fluido)", "es": "Sí (más fluido)"}},
+        {"value": "0", "title": {"en": "Off (slower)", "ru": "Выкл (медленнее)", "de": "Aus (langsamer)", "pl": "Wył. (wolniej)", "fr": "Désactivé (plus lent)", "it": "No (più lento)", "es": "No (más lento)"}}
+      ]
+    },
+    {
+      "key": "audio_profile", "type": "choice", "default": "auto", "section": "sound", "live": false,
+      "title": {"en": "Sound quality", "ru": "Качество звука", "de": "Tonqualität", "pl": "Jakość dźwięku", "fr": "Qualité du son", "it": "Qualità audio", "es": "Calidad del sonido"},
+      "short": {"en": "Sound quality", "ru": "Качество звука", "de": "Tonqualität", "pl": "Jakość dźwięku", "fr": "Qualité du son", "it": "Qualità audio", "es": "Calidad de sonido"},
+      "hint": {"en": "Light sound is a little duller and leaves more processor time for the game.", "ru": "Облегчённый звук чуть глуше, зато игре достаётся больше времени процессора.", "de": "Leichter Ton klingt etwas dumpfer und lässt dem Spiel mehr Rechenzeit.", "pl": "Lekki dźwięk jest nieco bardziej głuchy, ale zostawia grze więcej czasu procesora.", "fr": "Le son allégé est un peu plus sourd et laisse plus de temps de calcul au jeu.", "it": "L’audio leggero è un po’ più ovattato e lascia più tempo di calcolo al gioco.", "es": "El sonido ligero es algo más apagado y deja más tiempo de procesador al juego."},
+      "choices": [
+        {"value": "auto", "title": {"en": "Automatic (light on slower phones)", "ru": "Автоматически (облегчённый на слабых телефонах)", "de": "Automatisch (leicht auf langsameren Handys)", "pl": "Automatycznie (lekki na wolniejszych telefonach)", "fr": "Automatique (allégé sur les téléphones lents)", "it": "Automatica (leggera sui telefoni più lenti)", "es": "Automática (ligero en teléfonos lentos)"}},
+        {"value": "full", "title": {"en": "Full: 48 kHz", "ru": "Полный: 48 кГц", "de": "Voll: 48 kHz", "pl": "Pełny: 48 kHz", "fr": "Complet : 48 kHz", "it": "Completo: 48 kHz", "es": "Completo: 48 kHz"}},
+        {"value": "light", "title": {"en": "Light: 24 kHz", "ru": "Облегчённый: 24 кГц", "de": "Leicht: 24 kHz", "pl": "Lekki: 24 kHz", "fr": "Allégé : 24 kHz", "it": "Leggero: 24 kHz", "es": "Ligero: 24 kHz"}}
+      ]
+    },
+    {
+      "key": "fmod_max_channels", "type": "choice", "default": "24", "section": "sound", "live": false,
+      "title": {"en": "Sounds at the same time", "ru": "Сколько звуков звучит сразу", "de": "Gleichzeitige Töne", "pl": "Dźwięki naraz", "fr": "Sons simultanés", "it": "Suoni simultanei", "es": "Sonidos simultáneos"},
+      "short": {"en": "Sounds at once", "ru": "Звуков сразу", "de": "Töne zugleich", "pl": "Dźwięki naraz", "fr": "Sons simultanés", "it": "Suoni insieme", "es": "Sonidos a la vez"},
+      "hint": {"en": "With 16 the quietest sounds drop out in a crowd of cars, and the processor has less to do. Phones with less than 4 GB of memory use 16 with the light sound.", "ru": "При 16 в толпе машин пропадают самые тихие звуки, а процессору легче. На телефонах, где меньше 4 ГБ памяти, с облегчённым звуком всегда 16.", "de": "Mit 16 fallen im Gedränge die leisesten Töne weg, der Prozessor hat weniger zu tun. Handys mit weniger als 4 GB Speicher nutzen beim leichten Ton immer 16.", "pl": "Przy 16 w tłoku znikają najcichsze dźwięki, a procesor ma mniej pracy. Telefony z pamięcią poniżej 4 GB przy lekkim dźwięku zawsze używają 16.", "fr": "Avec 16, les sons les plus faibles disparaissent dans la mêlée et le processeur travaille moins. Avec moins de 4 Go de mémoire, le son allégé en utilise toujours 16.", "it": "Con 16 nella mischia spariscono i suoni più deboli e il processore lavora meno. Con meno di 4 GB di memoria l’audio leggero ne usa sempre 16.", "es": "Con 16, los sonidos más débiles desaparecen en el pelotón y el procesador trabaja menos. Con menos de 4 GB de memoria, el sonido ligero usa siempre 16."},
+      "choices": [
+        {"value": "16", "title": {"en": "16 (less work for the processor)", "ru": "16 (легче процессору)", "de": "16 (entlastet den Prozessor)", "pl": "16 (mniej pracy dla procesora)", "fr": "16 (allège le processeur)", "it": "16 (alleggerisce il processore)", "es": "16 (alivia el procesador)"}},
+        {"value": "24", "title": {"en": "24 (as in the original)", "ru": "24 (как в оригинале)", "de": "24 (wie im Original)", "pl": "24 (jak w oryginale)", "fr": "24 (comme l’original)", "it": "24 (come nell’originale)", "es": "24 (como en el original)"}}
+      ]
+    },
+    {
+      "key": "fmod_no_reverb", "type": "choice", "default": "0", "section": "sound", "live": false,
+      "title": {"en": "Echo in tunnels and halls", "ru": "Эхо в тоннелях и под сводами", "de": "Hall in Tunneln und Hallen", "pl": "Pogłos w tunelach i halach", "fr": "Écho dans les tunnels et les halls", "it": "Eco in gallerie e capannoni", "es": "Eco en túneles y naves"},
+      "short": {"en": "Echo", "ru": "Эхо", "de": "Hall", "pl": "Pogłos", "fr": "Écho", "it": "Eco", "es": "Eco"},
+      "hint": {"en": "Without the echo the processor has less to do.", "ru": "Без эха процессору легче.", "de": "Ohne Hall hat der Prozessor weniger zu tun.", "pl": "Bez pogłosu procesor ma mniej pracy.", "fr": "Sans écho, le processeur travaille moins.", "it": "Senza eco il processore lavora meno.", "es": "Sin eco, el procesador trabaja menos."},
+      "choices": [
+        {"value": "0", "title": {"en": "On (as in the original)", "ru": "Вкл (как в оригинале)", "de": "Ein (wie im Original)", "pl": "Wł. (jak w oryginale)", "fr": "Activé (comme l’original)", "it": "Sì (come nell’originale)", "es": "Sí (como en el original)"}},
+        {"value": "1", "title": {"en": "Off", "ru": "Выкл", "de": "Aus", "pl": "Wył.", "fr": "Désactivé", "it": "No", "es": "No"}}
+      ]
+    },
+    {
+      "key": "game_language", "type": "choice", "default": "system", "section": "game", "live": false,
+      "title": {"en": "Language of the game", "ru": "Язык игры", "de": "Sprache des Spiels", "pl": "Język gry", "fr": "Langue du jeu", "it": "Lingua del gioco", "es": "Idioma del juego"},
+      "short": {"en": "Language", "ru": "Язык", "de": "Sprache", "pl": "Język", "fr": "Langue", "it": "Lingua", "es": "Idioma"},
+      "hint": {"en": "Texts and speech. If the game does not know the phone's language, it is English.", "ru": "Тексты и речь. Если языка телефона в игре нет, будет английский.", "de": "Texte und Sprachausgabe. Kennt das Spiel die Sprache des Handys nicht, ist es Englisch.", "pl": "Teksty i mowa. Jeśli gra nie zna języka telefonu, będzie angielski.", "fr": "Textes et voix. Si le jeu ne connaît pas la langue du téléphone, ce sera l’anglais.", "it": "Testi e voci. Se il gioco non conosce la lingua del telefono, sarà l’inglese.", "es": "Textos y voces. Si el juego no conoce el idioma del teléfono, será el inglés."},
+      "choices": [
+        {"value": "system", "title": {"en": "As on the phone", "ru": "Как на телефоне", "de": "Wie auf dem Handy", "pl": "Jak w telefonie", "fr": "Comme sur le téléphone", "it": "Come sul telefono", "es": "Como en el teléfono"}},
+        {"value": "english", "title": "English"},
+        {"value": "french", "title": "Français"},
+        {"value": "italian", "title": "Italiano"},
+        {"value": "german", "title": "Deutsch"},
+        {"value": "spanish", "title": "Español"},
+        {"value": "russian", "title": "Русский"},
+        {"value": "polish", "title": {"en": "Polski (videos have no Polish speech)", "ru": "Polski (в роликах нет польской речи)", "de": "Polski (Videos ohne polnische Sprache)", "pl": "Polski (filmy bez polskiej mowy)", "fr": "Polski (vidéos sans voix polonaises)", "it": "Polski (filmati senza voci polacche)", "es": "Polski (vídeos sin voces en polaco)"}}
+      ]
+    },
+    {
+      "key": "skip_intro", "type": "bool", "default": true, "section": "game", "live": false, "store": "intro.splitsecond",
+      "title": {"en": "Skip intro movies", "ru": "Пропускать вступительные ролики", "de": "Intro-Videos überspringen", "pl": "Pomijaj filmy wprowadzające", "fr": "Passer les vidéos d’introduction", "it": "Salta i filmati introduttivi", "es": "Saltar los vídeos de introducción"},
+      "short": {"en": "Skip movies", "ru": "Без роликов", "de": "Ohne Videos", "pl": "Bez filmów", "fr": "Sans vidéos", "it": "Senza filmati", "es": "Sin vídeos"},
+      "hint": {"en": "The game goes straight to its menu.", "ru": "Игра сразу открывает меню.", "de": "Das Spiel öffnet sofort sein Menü.", "pl": "Gra od razu otwiera menu.", "fr": "Le jeu ouvre directement son menu.", "it": "Il gioco apre subito il menu.", "es": "El juego abre directamente su menú."}
+    },
+    {
+      "key": "control_layout", "type": "choice", "default": "0", "section": "controls", "live": true, "store": "prefs:port:int:controlLayout", "launcher": false,
+      "title": {"en": "Layout of the controls", "ru": "Раскладка управления", "de": "Anordnung der Steuerung", "pl": "Układ sterowania", "fr": "Disposition des commandes", "it": "Disposizione dei comandi", "es": "Distribución de los controles"},
+      "short": {"en": "Layout", "ru": "Раскладка", "de": "Anordnung", "pl": "Układ", "fr": "Disposition", "it": "Disposizione", "es": "Distribución"},
+      "choices": [
+        {"value": "0", "title": {"en": "Immersive (no buttons)", "ru": "Иммерсивная (без кнопок)", "de": "Immersiv (ohne Tasten)", "pl": "Immersyjny (bez przycisków)", "fr": "Immersive (sans boutons)", "it": "Immersiva (senza pulsanti)", "es": "Inmersiva (sin botones)"},
+         "hint": {"en": "The gas is always on. Touch the screen: brake. Tap the game's icons or the bar: power play.", "ru": "Газ нажат всегда. Касание экрана: тормоз. Касание значков игры или полосы: выброс силы.", "de": "Das Gas ist immer an. Bildschirm berühren: Bremse. Symbole des Spiels oder die Leiste antippen: Powerplay.", "pl": "Gaz jest zawsze wciśnięty. Dotknięcie ekranu: hamulec. Dotknięcie ikon gry lub paska: pokaz siły.", "fr": "L’accélérateur est toujours enfoncé. Toucher l’écran : frein. Icônes du jeu ou barre : attaque pyro.", "it": "L’acceleratore è sempre premuto. Tocco sullo schermo: freno. Icone del gioco o barra: Power Play.", "es": "El acelerador va siempre pisado. Tocar la pantalla: freno. Iconos del juego o barra: jugada."}},
+        {"value": "1", "title": {"en": "Classic (buttons)", "ru": "Классическая (кнопки)", "de": "Klassisch (Tasten)", "pl": "Klasyczny (przyciski)", "fr": "Classique (boutons)", "it": "Classica (pulsanti)", "es": "Clásica (botones)"},
+         "hint": {"en": "Buttons for gas, brake, steering and power plays. You can move them.", "ru": "Кнопки газа, тормоза, руления и выброса силы. Их можно расставить по-своему.", "de": "Tasten für Gas, Bremse, Lenkung und Powerplays. Du kannst sie verschieben.", "pl": "Przyciski gazu, hamulca, skrętu i pokazów siły. Można je przestawiać.", "fr": "Boutons pour l’accélérateur, le frein, la direction et les attaques pyro. Vous pouvez les déplacer.", "it": "Pulsanti per acceleratore, freno, sterzo e Power Play. Si possono spostare.", "es": "Botones de acelerador, freno, dirección y jugadas. Se pueden mover."}}
+      ]
+    },
+    {
+      "key": "immersive_steering", "type": "choice", "default": "0", "section": "controls", "live": true, "store": "prefs:port:int:immersiveSteering", "launcher": false,
+      "title": {"en": "Steering", "ru": "Поворот", "de": "Lenkung", "pl": "Kierowanie", "fr": "Direction", "it": "Sterzo", "es": "Dirección"},
+      "short": {"en": "Steering", "ru": "Поворот", "de": "Lenkung", "pl": "Kierowanie", "fr": "Direction", "it": "Sterzo", "es": "Dirección"},
+      "choices": [
+        {"value": "0", "title": {"en": "Tilting the phone", "ru": "Наклон телефона", "de": "Handy neigen", "pl": "Przechylanie telefonu", "fr": "Inclinaison du téléphone", "it": "Inclinazione del telefono", "es": "Inclinando el móvil"},
+         "hint": {"en": "Like a steering wheel. Straight ahead is how you hold it at the start and after a pause.", "ru": "Как руль. «Прямо» — это то, как вы держите телефон на старте и после паузы.", "de": "Wie ein Lenkrad. Geradeaus ist die Haltung beim Start und nach einer Pause.", "pl": "Jak kierownica. Na wprost: tak, jak trzymasz telefon na starcie i po pauzie.", "fr": "Comme un volant. Tout droit : la position du téléphone au départ et après une pause.", "it": "Come un volante. Dritto: la posizione del telefono alla partenza e dopo una pausa.", "es": "Como un volante. Recto: la posición del móvil en la salida y después de una pausa."}},
+        {"value": "1", "title": {"en": "Edges of the screen", "ru": "Края экрана", "de": "Ränder des Bildschirms", "pl": "Krawędzie ekranu", "fr": "Bords de l’écran", "it": "Bordi dello schermo", "es": "Bordes de la pantalla"},
+         "hint": {"en": "Tap or hold the left or the right part of the screen. The middle brakes.", "ru": "Касайтесь или удерживайте левую или правую часть экрана. Тормоз: центр.", "de": "Den linken oder rechten Teil des Bildschirms antippen oder halten. Bremse: die Mitte.", "pl": "Dotykaj lub przytrzymuj lewą albo prawą część ekranu. Hamulec: środek.", "fr": "Touchez ou maintenez la partie gauche ou droite de l’écran. Frein : le milieu.", "it": "Tocca o tieni premuta la parte sinistra o destra dello schermo. Freno: il centro.", "es": "Toca o mantén pulsada la parte izquierda o derecha de la pantalla. Freno: el centro."}}
+      ]
+    },
+    {
+      "key": "brake_help", "type": "choice", "default": "2", "section": "controls", "live": true, "store": "prefs:port:int:brakeHelp", "launcher": false,
+      "title": {"en": "Brake help before corners", "ru": "Помощь с торможением перед поворотами", "de": "Bremshilfe vor Kurven", "pl": "Pomoc w hamowaniu przed zakrętami", "fr": "Aide au freinage avant les virages", "it": "Aiuto alla frenata prima delle curve", "es": "Ayuda de frenada antes de las curvas"},
+      "short": {"en": "Brake help", "ru": "Помощь с тормозом", "de": "Bremshilfe", "pl": "Pomoc hamulca", "fr": "Aide au freinage", "it": "Aiuto freno", "es": "Ayuda de freno"},
+      "choices": [
+        {"value": "0", "title": {"en": "Off", "ru": "Выключена", "de": "Aus", "pl": "Wyłączona", "fr": "Désactivée", "it": "Spento", "es": "Desactivada"},
+         "hint": {"en": "Only you brake.", "ru": "Тормозите только вы.", "de": "Nur du bremst.", "pl": "Hamujesz tylko ty.", "fr": "Vous seul freinez.", "it": "Freni solo tu.", "es": "Solo frenas tú."}},
+        {"value": "1", "title": {"en": "Light", "ru": "Слабая", "de": "Leicht", "pl": "Lekka", "fr": "Légère", "it": "Leggero", "es": "Suave"},
+         "hint": {"en": "The car brakes by itself only before the sharpest corners.", "ru": "Машина тормозит сама только перед самыми крутыми поворотами.", "de": "Das Auto bremst nur vor den engsten Kurven von selbst.", "pl": "Samochód sam hamuje tylko przed najostrzejszymi zakrętami.", "fr": "La voiture freine seule uniquement avant les virages les plus serrés.", "it": "L’auto frena da sola solo prima delle curve più strette.", "es": "El coche frena solo únicamente antes de las curvas más cerradas."}},
+        {"value": "2", "title": {"en": "Normal", "ru": "Обычная", "de": "Normal", "pl": "Zwykła", "fr": "Normale", "it": "Normale", "es": "Normal"},
+         "hint": {"en": "The car brakes by itself before a corner that is too sharp for its speed.", "ru": "Машина тормозит сама перед поворотом, слишком крутым для её скорости.", "de": "Das Auto bremst von selbst vor Kurven, die für sein Tempo zu eng sind.", "pl": "Samochód sam hamuje przed zakrętem zbyt ostrym na jego prędkość.", "fr": "La voiture freine seule avant un virage trop serré pour sa vitesse.", "it": "L’auto frena da sola prima di una curva troppo stretta per la sua velocità.", "es": "El coche frena solo antes de una curva demasiado cerrada para su velocidad."}},
+        {"value": "3", "title": {"en": "Strong", "ru": "Сильная", "de": "Stark", "pl": "Mocna", "fr": "Forte", "it": "Forte", "es": "Fuerte"},
+         "hint": {"en": "Brakes earlier and before more corners.", "ru": "Тормозит раньше и перед большим числом поворотов.", "de": "Bremst früher und vor mehr Kurven.", "pl": "Hamuje wcześniej i przed większą liczbą zakrętów.", "fr": "Freine plus tôt et avant plus de virages.", "it": "Frena prima e in più curve.", "es": "Frena antes y en más curvas."}}
+      ]
+    },
+    {
+      "key": "level_horizon", "type": "bool", "default": true, "section": "controls", "live": true, "store": "prefs:port:bool:levelHorizon", "launcher": false,
+      "title": {"en": "The horizon stays level when you tilt", "ru": "Горизонт остаётся ровным при наклоне", "de": "Der Horizont bleibt beim Neigen waagerecht", "pl": "Horyzont pozostaje poziomy przy przechylaniu", "fr": "L’horizon reste droit quand vous inclinez", "it": "L’orizzonte resta dritto quando inclini", "es": "El horizonte sigue recto al inclinar"},
+      "short": {"en": "Level horizon", "ru": "Ровный горизонт", "de": "Gerader Horizont", "pl": "Równy horyzont", "fr": "Horizon droit", "it": "Orizzonte dritto", "es": "Horizonte recto"},
+      "hint": {"en": "The camera turns against the phone.", "ru": "Камера поворачивается навстречу наклону телефона.", "de": "Die Kamera dreht sich gegen das Handy.", "pl": "Kamera obraca się przeciwnie do telefonu.", "fr": "La caméra tourne en sens inverse du téléphone.", "it": "La telecamera ruota in senso opposto al telefono.", "es": "La cámara gira en sentido contrario al móvil."}
+    },
+    {
+      "key": "driving_enabled", "type": "bool", "default": true, "section": "controls", "live": true, "store": "prefs:port:bool:drivingEnabled", "launcher": false,
+      "title": {"en": "Buttons on the screen", "ru": "Кнопки на экране", "de": "Tasten auf dem Bildschirm", "pl": "Przyciski na ekranie", "fr": "Boutons à l’écran", "it": "Pulsanti sullo schermo", "es": "Botones en pantalla"},
+      "short": {"en": "Touch buttons", "ru": "Кнопки на экране", "de": "Touch-Tasten", "pl": "Przyciski", "fr": "Boutons tactiles", "it": "Pulsanti touch", "es": "Botones táctiles"}
+    },
+    {
+      "key": "power_icon_tap", "type": "bool", "default": true, "section": "controls", "live": true, "store": "prefs:port:bool:powerIconTap", "launcher": false,
+      "title": {"en": "Tap the power play icon to trigger it", "ru": "Выброс силы касанием значка", "de": "Powerplay durch Tippen auf das Symbol", "pl": "Pokaz siły po dotknięciu ikony", "fr": "Attaque pyro en touchant l’icône", "it": "Power Play toccando l’icona", "es": "Jugada al tocar el icono"},
+      "short": {"en": "Tap the icon", "ru": "Касание значка", "de": "Symbol antippen", "pl": "Dotyk ikony", "fr": "Toucher l’icône", "it": "Tocca l’icona", "es": "Tocar el icono"},
+      "hint": {"en": "Touch the game's own icon on the road: that power play goes off.", "ru": "Коснитесь значка игры на дороге, и этот выброс силы сработает.", "de": "Tippe auf das Symbol im Spielbild, um dieses Powerplay auszulösen.", "pl": "Dotknij ikony gry na drodze, aby odpalić ten pokaz siły.", "fr": "Touchez l’icône du jeu sur la route pour lancer cette attaque pyro.", "it": "Tocca l’icona del gioco sulla strada per attivare quel Power Play.", "es": "Toca el icono del juego en la carretera para activar esa jugada."}
+    },
+    {
+      "key": "steering_mode", "type": "choice", "default": "1", "section": "controls", "live": true, "store": "prefs:port:int:steeringMode", "launcher": false,
+      "title": {"en": "Steering", "ru": "Руление", "de": "Lenkung", "pl": "Kierowanie", "fr": "Direction", "it": "Sterzo", "es": "Dirección"},
+      "short": {"en": "Steering", "ru": "Руление", "de": "Lenkung", "pl": "Kierowanie", "fr": "Direction", "it": "Sterzo", "es": "Dirección"},
+      "choices": [
+        {"value": "0", "title": {"en": "Stick", "ru": "Стик", "de": "Stick", "pl": "Drążek", "fr": "Stick", "it": "Levetta", "es": "Palanca"}},
+        {"value": "1", "title": {"en": "Two arrow buttons", "ru": "Две кнопки-стрелки", "de": "Zwei Pfeiltasten", "pl": "Dwa przyciski ze strzałkami", "fr": "Deux flèches", "it": "Due frecce", "es": "Dos flechas"}},
+        {"value": "2", "title": {"en": "Tilting the phone", "ru": "Наклон телефона", "de": "Handy neigen", "pl": "Przechylanie telefonu", "fr": "Inclinaison du téléphone", "it": "Inclinazione del telefono", "es": "Inclinar el teléfono"}},
+        {"value": "3", "title": {"en": "Steering wheel", "ru": "Руль", "de": "Lenkrad", "pl": "Kierownica", "fr": "Volant", "it": "Volante", "es": "Volante"}}
+      ]
+    },
+    {
+      "key": "turn_sensitivity", "type": "range", "default": "10", "section": "controls", "live": true, "store": "prefs:port:int:turnSensitivity", "min": 1, "max": 20, "step": 1, "scale": 10, "unit": "%", "launcher": false,
+      "title": {"en": "Steering strength", "ru": "Сила поворота", "de": "Lenkstärke", "pl": "Siła skrętu", "fr": "Force de braquage", "it": "Forza della sterzata", "es": "Fuerza de giro"},
+      "short": {"en": "Steering strength", "ru": "Сила поворота", "de": "Lenkstärke", "pl": "Siła skrętu", "fr": "Braquage", "it": "Forza sterzata", "es": "Fuerza de giro"},
+      "hint": {"en": "How far the wheels turn at full stick, wheel or arrow.", "ru": "Насколько сильно машина поворачивает при полном отклонении стика, руля или стрелки.", "de": "Wie weit die Räder bei vollem Stick-, Lenkrad- oder Tastenausschlag einschlagen.", "pl": "Jak mocno auto skręca przy pełnym wychyleniu drążka, kierownicy lub strzałki.", "fr": "Ampleur du braquage quand le stick, le volant ou la flèche est à fond.", "it": "Quanto sterza l’auto con levetta, volante o freccia al massimo.", "es": "Cuánto gira el coche con la palanca, el volante o la flecha a tope."}
+    },
+    {
+      "key": "instant_steering", "type": "bool", "default": false, "section": "controls", "live": true, "store": "prefs:port:bool:instantSteering", "launcher": false,
+      "title": {"en": "Arrows steer at once", "ru": "Стрелки поворачивают сразу", "de": "Pfeiltasten lenken sofort", "pl": "Strzałki skręcają od razu", "fr": "Les flèches braquent aussitôt", "it": "Le frecce sterzano subito", "es": "Las flechas giran al instante"},
+      "short": {"en": "Quick arrows", "ru": "Быстрые стрелки", "de": "Schnelle Pfeile", "pl": "Szybkie strzałki", "fr": "Flèches rapides", "it": "Frecce rapide", "es": "Flechas rápidas"},
+      "hint": {"en": "Off: the wheels turn smoothly while the arrow is held.", "ru": "Выкл: пока стрелка нажата, колёса поворачиваются плавно.", "de": "Aus: Die Räder drehen weich, solange die Taste gedrückt ist.", "pl": "Wył.: koła skręcają płynnie, gdy strzałka jest wciśnięta.", "fr": "Désactivé : les roues tournent progressivement tant que la flèche est tenue.", "it": "No: le ruote girano gradualmente mentre si tiene la freccia.", "es": "No: las ruedas giran suavemente mientras se mantiene la flecha."}
+    },
+    {
+      "key": "tilt_sensitivity", "type": "range", "default": "10", "section": "controls", "live": true, "store": "prefs:port:int:steeringSensitivity", "min": 1, "max": 20, "step": 1, "launcher": false,
+      "title": {"en": "Tilt sensitivity", "ru": "Чувствительность наклона", "de": "Neigungsempfindlichkeit", "pl": "Czułość przechyłu", "fr": "Sensibilité de l’inclinaison", "it": "Sensibilità dell’inclinazione", "es": "Sensibilidad de la inclinación"},
+      "short": {"en": "Tilt", "ru": "Наклон", "de": "Neigung", "pl": "Przechył", "fr": "Inclinaison", "it": "Inclinazione", "es": "Inclinación"},
+      "hint": {"en": "Higher: a smaller tilt is enough for a full turn.", "ru": "Чем больше, тем меньше нужно наклонять телефон для полного поворота.", "de": "Höher: Für vollen Einschlag reicht eine kleinere Neigung.", "pl": "Wyżej: do pełnego skrętu wystarczy mniejszy przechył.", "fr": "Plus c’est élevé, moins il faut incliner pour braquer à fond.", "it": "Più è alta, meno serve inclinare per sterzare del tutto.", "es": "Más alta: basta una inclinación menor para girar a tope."}
+    },
+    {
+      "key": "tilt_calibrate", "type": "action", "default": "", "section": "controls", "live": true, "launcher": false,
+      "title": {"en": "Make the present tilt the centre", "ru": "Считать этот наклон средним положением", "de": "Jetzige Neigung als Mitte nehmen", "pl": "Ustaw obecny przechył jako środek", "fr": "Prendre l’inclinaison actuelle comme centre", "it": "Usa l’inclinazione attuale come centro", "es": "Tomar la inclinación actual como centro"},
+      "short": {"en": "Centre of tilt", "ru": "Середина наклона", "de": "Neigungsmitte", "pl": "Środek przechyłu", "fr": "Centre inclinaison", "it": "Centro inclinazione", "es": "Centro inclinación"}
+    },
+    {
+      "key": "steering_dead_zone", "type": "range", "default": "6", "section": "controls", "live": true, "store": "prefs:nfsmw_touch_controller:percent:steeringDeadZone", "min": 0, "max": 30, "step": 1, "unit": "%", "launcher": false,
+      "title": {"en": "Dead zone of stick and wheel", "ru": "Мёртвая зона стика и руля", "de": "Totzone von Stick und Lenkrad", "pl": "Martwa strefa drążka i kierownicy", "fr": "Zone morte du stick et du volant", "it": "Zona morta di levetta e volante", "es": "Zona muerta de palanca y volante"},
+      "short": {"en": "Dead zone", "ru": "Мёртвая зона", "de": "Totzone", "pl": "Martwa strefa", "fr": "Zone morte", "it": "Zona morta", "es": "Zona muerta"},
+      "hint": {"en": "Movement near the centre that is ignored.", "ru": "Небольшие движения у середины, которые не считаются.", "de": "Bewegung nahe der Mitte, die nicht zählt.", "pl": "Ruch blisko środka, który jest pomijany.", "fr": "Mouvement près du centre qui est ignoré.", "it": "Movimento vicino al centro che viene ignorato.", "es": "Movimiento cerca del centro que se ignora."}
+    },
+    {
+      "key": "tilt_dead_zone", "type": "range", "default": "3", "section": "controls", "live": true, "store": "prefs:nfsmw_touch_controller:percent:tiltDeadZone", "min": 0, "max": 30, "step": 1, "unit": "%", "launcher": false,
+      "title": {"en": "Dead zone of tilting", "ru": "Мёртвая зона наклона", "de": "Totzone beim Neigen", "pl": "Martwa strefa przechyłu", "fr": "Zone morte de l’inclinaison", "it": "Zona morta dell’inclinazione", "es": "Zona muerta de la inclinación"},
+      "short": {"en": "Tilt dead zone", "ru": "Зона наклона", "de": "Totzone Neigung", "pl": "Strefa przechyłu", "fr": "Zone inclinaison", "it": "Zona inclinazione", "es": "Zona inclinación"}
+    },
+    {
+      "key": "controller_vibration", "type": "bool", "default": true, "section": "controls", "live": true, "store": "prefs:port:bool:controllerVibration", "launcher": false,
+      "title": {"en": "Gamepad vibration", "ru": "Вибрация геймпада", "de": "Gamepad-Vibration", "pl": "Wibracje pada", "fr": "Vibration de la manette", "it": "Vibrazione del gamepad", "es": "Vibración del mando"},
+      "short": {"en": "Pad vibration", "ru": "Вибрация геймпада", "de": "Pad-Vibration", "pl": "Wibracje pada", "fr": "Vibration manette", "it": "Vibrazione pad", "es": "Vibración mando"}
+    },
+    {
+      "key": "device_vibration", "type": "bool", "default": true, "section": "controls", "live": true, "store": "prefs:port:bool:deviceVibration", "launcher": false,
+      "title": {"en": "Phone vibration", "ru": "Вибрация телефона", "de": "Handy-Vibration", "pl": "Wibracje telefonu", "fr": "Vibration du téléphone", "it": "Vibrazione del telefono", "es": "Vibración del teléfono"},
+      "short": {"en": "Phone vibration", "ru": "Вибрация телефона", "de": "Handy-Vibration", "pl": "Wibracje telefonu", "fr": "Vibration tél.", "it": "Vibrazione tel.", "es": "Vibración tel."}
+    },
+    {
+      "key": "edit_driving_buttons", "type": "action", "default": "", "section": "controls", "live": true, "launcher": false,
+      "title": {"en": "Move the driving buttons", "ru": "Расставить кнопки для гонки", "de": "Fahrtasten anordnen", "pl": "Rozmieść przyciski jazdy", "fr": "Placer les boutons de conduite", "it": "Sposta i pulsanti di guida", "es": "Colocar los botones de conducción"},
+      "short": {"en": "Move buttons", "ru": "Расставить кнопки", "de": "Tasten anordnen", "pl": "Rozmieść przyciski", "fr": "Placer boutons", "it": "Sposta pulsanti", "es": "Colocar botones"}
+    },
+    {
+      "key": "power_cheat", "type": "bool", "default": false, "section": "extras", "live": false,
+      "title": {"en": "Your power bar is always full", "ru": "Ваш индикатор силы всегда полный", "de": "Deine Energieanzeige ist immer voll", "pl": "Twój pasek siły jest zawsze pełny", "fr": "Votre jauge d’énergie est toujours pleine", "it": "Il tuo indicatore di energia è sempre pieno", "es": "Tu barra de potencia siempre está llena"},
+      "short": {"en": "Full power bar", "ru": "Полная сила", "de": "Volle Energie", "pl": "Pełna siła", "fr": "Énergie pleine", "it": "Energia piena", "es": "Potencia llena"},
+      "hint": {"en": "Power plays are ready at any moment.", "ru": "Выброс силы доступен в любой момент.", "de": "Powerplays sind jederzeit bereit.", "pl": "Pokaz siły jest gotowy w każdej chwili.", "fr": "Les attaques pyro sont prêtes à tout moment.", "it": "I Power Play sono pronti in ogni momento.", "es": "Las jugadas están listas en cualquier momento."}
+    },
+    {
+      "key": "ai_full_power_bar", "type": "bool", "default": false, "section": "extras", "live": false,
+      "title": {"en": "The rivals' power bar is always full", "ru": "Индикатор силы соперников всегда полный", "de": "Die Energieanzeige der Gegner ist immer voll", "pl": "Pasek siły rywali jest zawsze pełny", "fr": "La jauge d’énergie des rivaux est toujours pleine", "it": "L’indicatore di energia dei rivali è sempre pieno", "es": "La barra de potencia de los rivales siempre está llena"},
+      "short": {"en": "Strong rivals", "ru": "Сильные соперники", "de": "Starke Gegner", "pl": "Silni rywale", "fr": "Rivaux forts", "it": "Rivali forti", "es": "Rivales fuertes"},
+      "hint": {"en": "They attack far more often: a harder race.", "ru": "Они нападают намного чаще: гонка труднее.", "de": "Sie greifen viel öfter an: ein härteres Rennen.", "pl": "Atakują znacznie częściej: trudniejszy wyścig.", "fr": "Ils attaquent bien plus souvent : course plus difficile.", "it": "Attaccano molto più spesso: gara più difficile.", "es": "Atacan mucho más a menudo: carrera más difícil."}
+    },
+    {
+      "key": "game_speed", "type": "choice", "default": "100", "section": "extras", "live": false,
+      "title": {"en": "Speed of the race", "ru": "Скорость гонки", "de": "Tempo des Rennens", "pl": "Tempo wyścigu", "fr": "Vitesse de la course", "it": "Velocità della gara", "es": "Velocidad de la carrera"},
+      "short": {"en": "Race speed", "ru": "Скорость гонки", "de": "Renntempo", "pl": "Tempo wyścigu", "fr": "Vitesse course", "it": "Velocità gara", "es": "Velocidad carrera"},
+      "hint": {"en": "Slows down or speeds up everything on the track; the frame rate stays the same.", "ru": "Замедляет или ускоряет всё на трассе; частота кадров не меняется.", "de": "Verlangsamt oder beschleunigt alles auf der Strecke; die Bildrate bleibt gleich.", "pl": "Zwalnia lub przyspiesza wszystko na torze; liczba klatek się nie zmienia.", "fr": "Ralentit ou accélère tout sur la piste ; la fluidité ne change pas.", "it": "Rallenta o accelera tutto in pista; la fluidità non cambia.", "es": "Ralentiza o acelera todo en la pista; la fluidez no cambia."},
+      "choices": [
+        {"value": "25", "title": {"en": "Quarter speed", "ru": "Вчетверо медленнее", "de": "Viertel des Tempos", "pl": "Cztery razy wolniej", "fr": "Quatre fois plus lente", "it": "Un quarto della velocità", "es": "Un cuarto de velocidad"}},
+        {"value": "50", "title": {"en": "Half speed", "ru": "Вдвое медленнее", "de": "Halbes Tempo", "pl": "Dwa razy wolniej", "fr": "Deux fois plus lente", "it": "Metà velocità", "es": "Mitad de velocidad"}},
+        {"value": "100", "title": {"en": "Normal", "ru": "Обычная", "de": "Normal", "pl": "Normalne", "fr": "Normale", "it": "Normale", "es": "Normal"}},
+        {"value": "160", "title": {"en": "1.6 times faster", "ru": "В 1,6 раза быстрее", "de": "1,6-mal schneller", "pl": "1,6 raza szybciej", "fr": "1,6 fois plus rapide", "it": "1,6 volte più veloce", "es": "1,6 veces más rápida"}}
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "id": "install_save",
+      "title": {
+        "en": "Install 100% save",
+        "ru": "Установить 100% сохранение"
+      },
+      "source": "{storage}/game/_save.sav",
+      "destination": "{storage}/userdata/Documents/Disney Interactive Studios/Split Second/_534446534446.sav",
+      "placeholder": false,
+      "note": "Back up each _*.sav profile before replacing; source must be 57484 bytes. Preserve config_ss.cfg."
+    }
+  ]
+}

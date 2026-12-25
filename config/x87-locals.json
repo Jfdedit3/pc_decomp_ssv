@@ -1,0 +1,324 @@
+{
+  "functions": [
+    {
+      "module": "splitsecond",
+      "va": "0x0048AED0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0095DA50"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x007B0930"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0077F560"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00AC31D0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006CD120"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006D0D50"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006DBE40"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006CD180"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006D3950"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006D4080"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006D40C0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A7C20"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A7C50"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00637E10"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00555A60"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0051A270"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0068D6B0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A8000"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x008D4380"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00587DB0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00589130"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00AD14E0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00B1ECB0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x005548E0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00555490"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0077C010"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x007E5E50"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0051CE00"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0068FD90"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A73A0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A7A10"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A7BE0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A7C00"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0058A340"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00589520"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0058A460"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x007E3680"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x007128F0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00712A80"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00B0B1E0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0058CFA0"
+    },
+    {
+      "module": "fmodex",
+      "va": "0x1005C243"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0084B020"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x008643F0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0051A0F0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x005FF160"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00ADD240"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00654E40"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00891C10"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x008C4FC0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00508DB0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0058D230"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x007B2AD0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x008ACAB0"
+    },
+    {
+      "module": "fmodex",
+      "va": "0x1009E93B"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x004FD990"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0057CD40"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00584C50"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00589580"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0058AD50"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0062A2A0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0069D670"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x007FD860"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0082BDE0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x007C7C50"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00839110"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006058F0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0060A5D0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00620500"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A34B0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00964CE0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x005FDD10"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0064DFC0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0095ADC0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006B0790"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006DBEA0"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x0068D730"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x006A8020"
+    },
+    {
+      "module": "splitsecond",
+      "va": "0x00520080"
+    }
+  ]
+}

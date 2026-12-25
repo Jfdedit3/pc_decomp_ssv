@@ -1,0 +1,72 @@
+{
+  "modules": [
+    {
+      "name": "splitsecond",
+      "file": "SplitSecond.port.exe",
+      "path": "original/dump/SplitSecond.port.exe",
+      "sha256": "e3c222d99a5b8416848b8708b3e86bd22bd3fb78e6dc16bddc00bd71f939869b",
+      "size": 27389952,
+      "base": "0x400000",
+      "preferred_base": "0x400000",
+      "size_of_image": "0x1a1f000",
+      "has_relocs": false,
+      "exe": true
+    },
+    {
+      "name": "fmodex",
+      "file": "fmodex.dll",
+      "path": "original/modules/fmodex.dll",
+      "sha256": "82863c5b5b5c222332bd089db5c5a2823149139f374251c411fdd0f2885d8c86",
+      "size": 1052672,
+      "base": "0x10000000",
+      "preferred_base": "0x10000000",
+      "size_of_image": "0x1ea000",
+      "has_relocs": true,
+      "exe": false,
+      "note": "Preferred base kept. FMOD Ex 4.28.9. Do not lift; host audio seam."
+    },
+    {
+      "name": "fmod_event",
+      "file": "fmod_event.dll",
+      "path": "original/modules/fmod_event.dll",
+      "sha256": "55a93acb9d482378371f08e1074d449d40872b23391944da6ae35a1a22cc34f3",
+      "size": 585728,
+      "base": "0x04180000",
+      "preferred_base": "0x10000000",
+      "size_of_image": "0x91000",
+      "has_relocs": true,
+      "exe": false,
+      "needs_rebase": true,
+      "note": "Runtime-observed base pinned; HIGHLOW rebase from preferred 0x10000000."
+    },
+    {
+      "name": "binkw32",
+      "file": "binkw32.dll",
+      "path": "original/modules/binkw32.dll",
+      "sha256": "088cd328b6fad2514500714c777fa7dc8e30a9f61ea7dc96549a7835459c4ef6",
+      "size": 171008,
+      "base": "0x18000000",
+      "preferred_base": "0x18000000",
+      "size_of_image": "0x37000",
+      "has_relocs": true,
+      "exe": false,
+      "note": "Preferred base is free. Bink 1.9e."
+    },
+    {
+      "name": "d3dx9",
+      "file": "d3dx9_42.dll",
+      "path": "original/modules/d3dx9_42.dll",
+      "sha256": "f8b9cfab7fffbc8f98e41aa439d72921dc180634a1febca2a9d41a0df35d3472",
+      "size": 1892184,
+      "base": "0x10300000",
+      "preferred_base": "0x10000000",
+      "size_of_image": "0x1e5000",
+      "has_relocs": true,
+      "exe": false,
+      "native": true,
+      "excluded": true,
+      "needs_rebase": true,
+      "note": "SysWOW64 D3DX9_42.dll copied locally. Stock APK excludes it like Crashday d3dx9 (native d3dx9.c / d3dx_math.c, STOCK_EXCLUDED_MODULES)."
+    }
+  ]
+}

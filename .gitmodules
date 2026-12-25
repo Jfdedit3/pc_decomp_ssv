@@ -1,0 +1,9 @@
+[submodule "third_party/mojoshader"]
+	path = third_party/mojoshader
+	url = https://github.com/icculus/mojoshader.git
+[submodule "third_party/pcrecomp"]
+	path = third_party/pcrecomp
+	url = https://github.com/sp00nznet/pcrecomp.git
+[submodule "third_party/fidelityfx-fsr"]
+	path = third_party/fidelityfx-fsr
+	url = https://github.com/GPUOpen-Effects/FidelityFX-FSR.git

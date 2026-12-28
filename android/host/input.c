@@ -6,6 +6,7 @@
 #include "host.h"
 #include "input.h"
 #include "splitsecond_pad.h"
+#include "ss_pad_labels.h"
 #include "d3d9_internal.h"
 #include <math.h>
 #ifdef UT3_ANDROID_APP
@@ -519,6 +520,7 @@ static void key_locked(uint32_t vk, int down)
 
 void void_input_key(uint32_t vk, int down)
 {
+    if (down) ss_pad_source_set(SS_PROMPT_KEYBOARD,0);
     vk &= 0xFF;
     if (vk >= 0x10 && vk <= 0x12) vk = 0xA0 + 2 * (vk - 0x10);
     pthread_mutex_lock(&input_lock);
@@ -1416,13 +1418,20 @@ static int pad_player(unsigned source)
     if (!pad_split) return source == 1 ? 0 : -1;
     return source == (pad_two && !pad_late ? 2u : 1u);
 }
+int ss_pad_guest_player(void)
+{
+    pthread_mutex_lock(&input_lock);
+    int player=pad_player(ss_pad_source_slot());
+    pthread_mutex_unlock(&input_lock);
+    return player<0 ? 0 : player;
+}
 static void pad_moved(void)
 {
     pad_held[0] = pad_sources[1].buttons; pad_held[1] = pad_sources[2].buttons;
     pad_latched[0] = pad_latched[1] = 0;
     ++pad_packet;
 }
-/* Brake help before corners (ss_brake.c), amount: 0 none, 1 no gas, up to 2 full brake. The immersive layout sends its strength with every state (two bits
+/* Brake help before corners (ss_brake.c), amount: 0 none, 1 no gas, up to 2 full brake. The immersive layout sends its strength with every state (three bits
  * from 0x100000), nothing else does; the player's own brake and every other source stay as they are. */
 static int brake_level;
 static float brake_amount;
@@ -1460,6 +1469,17 @@ static ss_pad_source pad_merged(int player, ss_pad_source touch)
     }
     if (!player && touch.rt > .5f) pad_gas[0] |= 1;
     return all;
+}
+/* Diagnostic snapshot without consuming edges or changing the split-screen gas accounting. */
+void void_input_brake_sample(float out[3])
+{
+    pthread_mutex_lock(&input_lock);
+    ss_pad_source p = pad_sources[0];
+    if (brake_level && !pad_split) p = ss_pad_brake_help(p, brake_amount);
+    for (unsigned source = 1; source < 3; ++source)
+        if (pad_player(source) == 0) p = ss_pad_merge(p, pad_sources[source]);
+    out[0] = p.lx; out[1] = p.lt; out[2] = p.rt;
+    pthread_mutex_unlock(&input_lock);
 }
 /* Guest thread, once per frame. on: two players on one screen; fixed: player 2 has a car. Bit 0 of the result: there is a
  * pad for player 2, bit 1: a second pad came, bit 2: it plays with touch. gas: sources (1 touch, 2 pad, 4 second pad). */
@@ -1543,17 +1563,26 @@ void void_input_pad_buttons(uint32_t mask, int down)
 }
 void void_input_controller(uint32_t buttons, float lx, float ly, float rx, float ry, float lt, float rt)
 {
+    /* Presentation-only events do not enter the game's input state. */
+    if (buttons & 0x10000000u) {
+        unsigned kind=buttons&3u, slot=(buttons>>16)&3u;
+        if (kind==SS_PROMPT_PAD) ss_pad_connected(slot,1);
+        ss_pad_source_set(kind,slot); return;
+    }
     if (!isfinite(lx) || !isfinite(ly) || !isfinite(rx) || !isfinite(ry) || !isfinite(lt) || !isfinite(rt)) return;
     pthread_mutex_lock(&input_lock);
     /* 0x10000: the physical pad, 0x20000: the second one, 0x40000: it is there (not in a release), 0x80000: unplugged */
     unsigned which = buttons & 0x20000u ? 2 : (buttons & 0x10000u) != 0, here = (buttons & 0x40000u) != 0;
     ss_pad_source *source = &pad_sources[which];
+    ss_pad_source next={(uint16_t)buttons,lx,ly,rx,ry,lt,rt};
+    if (which && (here || (buttons&0x80000u))) ss_pad_connected(which,here);
+    if (which && here && ss_pad_meaningful(*source,next)) ss_pad_source_set(SS_PROMPT_PAD,which);
     uint16_t fresh = (uint16_t)buttons & ~source->buttons;
     if (which == 1) pad_here = here;
     if (which && (here || buttons & 0x80000u)) pad_seen[which-1] = here;
     if (which == 2 && here && pad_split && !pad_two) { pad_two = 1; pad_late = pad_fixed; if (!pad_late) pad_moved(); }
     if (which) pad_held[which-1] &= buttons;
-    else brake_level = (int)(buttons >> 20 & 3);
+    else { int level = (int)(buttons >> 20 & 7); brake_level = level <= 4 ? level : 0; }
     if (pad_player(which) >= 0) pad_latched[pad_player(which)] |= fresh;
     *source = (ss_pad_source){(uint16_t)buttons, ss_clamp(lx,-1,1), ss_clamp(ly,-1,1),
         ss_clamp(rx,-1,1), ss_clamp(ry,-1,1), ss_clamp(lt,0,1), ss_clamp(rt,0,1)};

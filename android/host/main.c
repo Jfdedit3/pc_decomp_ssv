@@ -27,6 +27,16 @@ static void selftest_asset_entry(const char *name, unsigned char kind, void *opa
     ++*(int *)opaque;
 }
 
+/* The common final step; task removal must not wait on DLL detach or log locks. */
+void void_process_exit_now(uint32_t code)
+{
+    if (!code) {
+        extern void void_note_clean_exit(void);
+        void_note_clean_exit();
+    }
+    _exit((int)code);
+}
+
 void void_process_exit(uint32_t code, int run_detach)
 {
     if (run_detach) void_modules_detach_all(1);
@@ -34,7 +44,7 @@ void void_process_exit(uint32_t code, int run_detach)
     crashday_adpf_thread_close(); /* the calling thread's own ADPF session only (adpf.c) */
     void_log("[crashday] process exit %u", code);
     void_log_flush();
-    _exit((int)code);
+    void_process_exit_now(code);
 }
 
 /* msvcr120 has two CRT helpers between lifted entries. They are only reached
@@ -444,7 +454,8 @@ int crashday_game_main(const char *game, const char *data, const char *images, i
         if (void_rawinput_selftest()) void_fatal("Raw Input event/layout selftest failed");
         void_log("[selftest] Raw Input ABI layout PASS");
         int asset_entries = 0;
-        int asset_listed = void_android_asset_list("/sdcard/SplitSecond/game/data", selftest_asset_entry, &asset_entries);
+        char asset_data[1100]; snprintf(asset_data, sizeof asset_data, "%s/data", game);
+        int asset_listed = void_android_asset_list(asset_data, selftest_asset_entry, &asset_entries);
         void_log("[selftest] direct asset data list result=%d entries=%d", asset_listed, asset_entries);
         const void_shim *find_shim = void_shim_find("kernel32.dll", "FindFirstFileExW", 0);
         const void_shim *close_shim = void_shim_find("kernel32.dll", "FindClose", 0);
@@ -584,7 +595,8 @@ int crashday_game_main(const char *game, const char *data, const char *images, i
 #ifndef CRASHDAY_ANDROID_APP
 int main(int argc, char **argv)
 {
-    const char *game = "/sdcard/SplitSecond/game", *data = "/sdcard/SplitSecond/userdata";
+    const char *game = getenv("PORT_PART_GAME"), *data = "/sdcard/SplitSecond/userdata";
+    if (!game || !*game) game = "/sdcard/SplitSecond/game";
     const char *images = "/sdcard/SplitSecond/images";
     int selftest = 0;
     for (int i = 1; i < argc; ++i) {

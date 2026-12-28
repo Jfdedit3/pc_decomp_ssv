@@ -39,6 +39,7 @@ void port_fps_present(void);
 void port_fps_rebase(void);
 void port_fps_ai_reset(uint32_t car);
 void port_power_cheat_set_enabled(int enabled);
+void ss_port_cheats_set(int power, int speed, int rivals, int unlock);
 void port_power_cheat_present(void);
 int port_fps_skip_ai(uint32_t car, uint32_t *result);
 void port_fps_ai_result(uint32_t car, uint32_t result);

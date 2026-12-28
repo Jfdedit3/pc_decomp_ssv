@@ -1,4 +1,7 @@
 #include "host.h"
+#include "ss_online.h"
+#include "fps_time.h"
+#include <jni.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -27,12 +30,47 @@ static int clock_valid;
  * that one tick per 30 Hz frame (0.5x); at a higher frame rate the same rule
  * would run slow-mo at fps/60, so slow-mo frames are paced at >= 2 ticks. */
 static atomic_int slowmo_frame;
+static atomic_int replay_hold_frame;
 static int slowmo_previous;
 static uint64_t slowmo_frames;
+
+static atomic_int smooth_slowmo, smooth_picture, fractional_picture;
+static _Thread_local uint32_t controller;
+static _Thread_local float step_scale = 1.0f;
+static _Thread_local int half_step;
+static _Thread_local unsigned final_ticks;
+static uint64_t game_half_ticks;
+static float counter_phase[2];
+static void fractional_frame(unsigned ticks);
+extern int void_net_session_active(void);
+
+static int local_race(void)
+{
+    uint32_t mode = MEM32(0xD584B8);
+    return mode && void_vm_readable(mode + 8, 4) && MEM32(mode + 8) != 2 &&
+           MEM32(mode + 8) != 3 && MEM32(0xD621A4) == 1 && !void_net_session_active() && !ss_online_active();
+}
+
+float ss_fps_step_scale(void) { return (void_net_session_active() || ss_online_active()) ? 1.0f : step_scale; }
+
+JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeSlowMotion60(JNIEnv *env, jclass type, jboolean on)
+{
+    (void)env; (void)type;
+    atomic_store(&smooth_slowmo, !!on);
+    void_log("[fps] slow_motion_60=%d", !!on);
+}
 
 void port_fps_slowmo_mark(void)
 {
     atomic_store_explicit(&slowmo_frame, 1, memory_order_relaxed);
+    uint32_t manager = MEM32(0xD644F4);
+    half_step = controller && atomic_load(&smooth_slowmo) && local_race() &&
+                !MEM8(controller + 0x1A745) && !(manager && MEM32(manager + 0x100));
+    if (half_step) {
+        unsigned n = port_fps_scheduler_active() && present_ticks ? present_ticks : 2;
+        step_scale = ss_fps_half_scale(n, 1, 1, 0, 0);
+        atomic_store(&smooth_picture, 1);
+    }
 }
 
 /* Diagnostics: race tick consumer 0x4B5080 argument vs. final tick count
@@ -61,6 +99,9 @@ void port_fps_race_arg(uint32_t ticks)
 
 void port_fps_race_final(uint32_t ticks)
 {
+    final_ticks = ticks;
+    atomic_store(&fractional_picture, half_step);
+    if (half_step) fractional_frame(ticks);
     uint32_t arg = atomic_load_explicit(&race_arg_current, memory_order_relaxed);
     atomic_fetch_add_explicit(&race_calls, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&race_frames, 1, memory_order_relaxed);
@@ -70,7 +111,7 @@ void port_fps_race_final(uint32_t ticks)
     if (ticks != arg) atomic_fetch_add_explicit(&race_overridden, 1, memory_order_relaxed);
     if (MEM32(0xD644C8) & 0xFFu) atomic_fetch_add_explicit(&race_d644, 1, memory_order_relaxed);
 }
-struct ai_phase { uint32_t car, eax; uint64_t last_seen; unsigned valid; uint64_t last_update; };
+struct ai_phase { uint32_t car, eax; uint64_t last_seen; unsigned valid; uint64_t last_update; uint64_t game_update; };
 static struct ai_phase cars[256];
 static _Thread_local struct ai_phase *result_entry;
 
@@ -118,6 +159,8 @@ int port_fps_target(void);
 void port_fps_set_target(int fps) { set_mode(fps == 40 || fps == 45 || fps == 50 || fps == 60 ? fps : 30, atomic_load(&host_ticks)); }
 void port_fps_set_host_ticks(int enabled)
 {
+    const char *smooth = getenv("SS_SLOW_MOTION_60");
+    if (smooth) atomic_store(&smooth_slowmo, !strcmp(smooth, "1"));
     const char *gate = getenv("SS_HOST_AI_GATE");
     atomic_store(&ai_gate_low, gate && !strcmp(gate, "1"));
     const char *steps = getenv("SS_FPS_STEPS");
@@ -127,12 +170,13 @@ void port_fps_set_host_ticks(int enabled)
 int port_fps_scheduler_active(void) { return port_fps_target() > 30 || atomic_load(&host_ticks); }
 static int ai_gate_active(void)
 {
-    return port_fps_target() > 30 || (atomic_load(&host_ticks) && atomic_load_explicit(&ai_gate_low, memory_order_relaxed));
+    return half_step || port_fps_target() > 30 || (atomic_load(&host_ticks) && atomic_load_explicit(&ai_gate_low, memory_order_relaxed));
 }
 
 int port_fps_target(void)
 {
-    return atomic_load_explicit(&fps_target, memory_order_relaxed);
+    int fps = atomic_load_explicit(&fps_target, memory_order_relaxed);
+    return ss_online_active() && fps > 60 ? 60 : fps;
 }
 
 /* Per-second diagnostics (with the fps lock held); n = 0 at the stock 30 path. */
@@ -195,20 +239,36 @@ static void fps_stats(uint64_t now, uint64_t elapsed, unsigned n, int slowmo)
 }
 
 /* The frame being processed, for the per-frame wrappers at the end of this file. */
-static atomic_uint frame_ticks = 2;
+static atomic_uint frame_ticks = 4;
 static atomic_int frame_step = 1;        /* 1: this frame ends a pair of ticks */
-static atomic_ullong tick_clock;         /* all ticks so far; the audio thread reads it too */
+static atomic_ullong tick_clock;         /* half ticks; the audio thread reads it too */
+
+static void fractional_frame(unsigned ticks)
+{
+    unsigned units = (unsigned)(ticks * step_scale * 2.0f);
+    uint64_t before = game_half_ticks;
+    game_half_ticks += units;
+    atomic_store(&frame_ticks, units);
+    atomic_store(&frame_step, before / 4 != game_half_ticks / 4);
+    atomic_store(&tick_clock, game_half_ticks);
+}
 
 /* Called after the guest thread's already-paced Present, with the machine held. */
 void port_fps_present(void)
 {
+    extern void ss_boa_present(void);
+    ss_boa_present();
     port_power_cheat_present();
     int slowmo = atomic_exchange_explicit(&slowmo_frame, 0, memory_order_relaxed);
+    int smooth = atomic_exchange(&smooth_picture, 0);
+    int replay_hold = atomic_exchange(&replay_hold_frame, 0);
+    if (!smooth) atomic_store(&fractional_picture, 0);
     pthread_mutex_lock(&fps_lock);
     ++frame_index;
 retry:
     if (!port_fps_scheduler_active()) {
         previous_present_ns = 0;
+        atomic_store(&replay_hold_frame, 0);
         if (slowmo != slowmo_previous) {
             if (slowmo) void_log("fps: slow-mo on (frame %llu, stock path)\n", (unsigned long long)frame_index);
             else void_log("fps: slow-mo off after %llu frames (stock path)\n", (unsigned long long)slowmo_frames);
@@ -230,7 +290,7 @@ retry:
     }
     if (slowmo) ++slowmo_frames;
     /* Mandatory ticks for this Present: 1, or 2 (stock 30 Hz cadence) in slow-mo. */
-    const int64_t mandatory = slowmo ? 2000000000ll : 1000000000ll;
+    const int64_t mandatory = ((slowmo && !smooth) || replay_hold) ? 2000000000ll : 1000000000ll;
     while (!void_android_render_ready()) {
         previous_present_ns = 0;
         clock_valid = 0;
@@ -238,8 +298,11 @@ retry:
         pthread_mutex_unlock(&fps_lock);
         int release = void_machine_is_owned();
         if (release) void_blocking_begin();
-        struct timespec delay = { 0, 10000000 };
-        while (nanosleep(&delay, &delay) && errno == EINTR) {}
+        extern int void_android_background_wait(unsigned);
+        if (!void_android_background_wait(0)) {
+            struct timespec delay = { 0, 10000000 };
+            while (nanosleep(&delay, &delay) && errno == EINTR) {}
+        }
         if (release) void_blocking_end();
         pthread_mutex_lock(&fps_lock);
     }
@@ -266,18 +329,18 @@ retry:
         previous_present_ns = now;
         tick_balance += (int64_t)(elapsed > 1000000000ull ? 1000000000ull : elapsed) * 60;
     }
-    unsigned n = (unsigned)(tick_balance / 1000000000ll);
-    if (n > 4) n = 4;
-    if (n < (unsigned)(mandatory / 1000000000ll)) n = (unsigned)(mandatory / 1000000000ll);
-    tick_balance -= (int64_t)n * 1000000000ll;
-    /* Retain at most four unpaid ticks, plus the nearest-rounding phase. */
-    if (tick_balance > 4500000000ll) tick_balance = 4500000000ll;
+    long long credit = tick_balance;
+    unsigned n = ss_fps_take_credits(&credit, (unsigned)(mandatory / 1000000000ll));
+    tick_balance = credit;
     remainder_scaled = (uint64_t)((tick_balance % 1000000000ll + 1000000000ll) % 1000000000ll);
     simulation_ticks += n;
     present_ticks = n;
-    atomic_store_explicit(&frame_ticks, n, memory_order_relaxed);
-    atomic_store_explicit(&frame_step, n >= 2 || !(simulation_ticks & 1), memory_order_relaxed);
-    atomic_store_explicit(&tick_clock, simulation_ticks, memory_order_relaxed);
+    if (!smooth) {
+        atomic_store_explicit(&frame_ticks, n * 2, memory_order_relaxed);
+        atomic_store_explicit(&frame_step, n >= 2 || !(simulation_ticks & 1), memory_order_relaxed);
+        game_half_ticks += n * 2;
+        atomic_store_explicit(&tick_clock, game_half_ticks, memory_order_relaxed);
+    }
     fps_stats(now, stat_previous_ns && now >= stat_previous_ns ? now - stat_previous_ns : 0, n, slowmo);
     stat_previous_ns = now;
     if (!atomic_load_explicit(&have_saved_max_ticks, memory_order_relaxed)) {
@@ -322,14 +385,15 @@ int port_fps_skip_ai(uint32_t car, uint32_t *result)
     if (!entry || frame_index - entry->last_seen > 2) {
         if (!entry) entry = free_slot ? free_slot : oldest;
         *entry = (struct ai_phase){ .car = car, .last_seen = frame_index,
-                                   .last_update = frame_index };
+                                   .last_update = frame_index, .game_update = game_half_ticks };
         result_entry = entry;
         pthread_mutex_unlock(&fps_lock);
         return 0;
     }
     entry->last_seen = frame_index;
     unsigned parity = (car * 2654435761u) >> 31;
-    int phase_skip = present_ticks < 2 && ((simulation_ticks + parity) & 1) == 1;
+    int phase_skip = half_step ? !ss_fps_ai_due(game_half_ticks, entry->game_update) :
+                     present_ticks < 2 && ((simulation_ticks + parity) & 1) == 1;
     if (entry->valid && (entry->last_update == frame_index || phase_skip)) {
         atomic_fetch_add_explicit(&ai_skips, 1, memory_order_relaxed);
         *result = entry->eax;
@@ -337,6 +401,7 @@ int port_fps_skip_ai(uint32_t car, uint32_t *result)
         return 1;
     }
     entry->last_update = frame_index;
+    entry->game_update = game_half_ticks;
     result_entry = entry;
     pthread_mutex_unlock(&fps_lock);
     return 0;
@@ -382,11 +447,11 @@ void port_fps_ai_reset(uint32_t car)
  *   - counters and ramps take one step per 2 ticks (the rhythm of the AI gate);
  *   - smoothing x += (target - x) * k and distances per frame are scaled by ticks / 2.
  * At frame limit 30 every entry only calls the lifted function, so 30 stays bit for bit as it was. */
-static int above30(void) { return port_fps_target() > 30 && !atomic_load_explicit(&steps_off, memory_order_relaxed); }
+static int above30(void) { return (port_fps_target() > 30 || atomic_load(&fractional_picture)) && !atomic_load_explicit(&steps_off, memory_order_relaxed); }
 int port_fps_step30(void) { return !above30() || atomic_load_explicit(&frame_step, memory_order_relaxed); }
 float port_fps_frame_scale(void)
 {
-    return above30() ? (float)atomic_load_explicit(&frame_ticks, memory_order_relaxed) * 0.5f : 1.0f;
+    return above30() ? (float)atomic_load_explicit(&frame_ticks, memory_order_relaxed) * 0.25f : 1.0f;
 }
 /* Smoothing factor of one stock frame -> of this frame: two frames of one tick give the same as one frame of two. */
 float port_fps_blend(float k)
@@ -536,7 +601,7 @@ void ss_fps_engine_sound(void (*lifted)(void))
     static _Thread_local struct { uint32_t engine; uint64_t pair; } seen[64];
     if (above30()) {
         uint32_t engine = g_ecx;
-        uint64_t pair = atomic_load_explicit(&tick_clock, memory_order_relaxed) / 2;
+        uint64_t pair = atomic_load_explicit(&tick_clock, memory_order_relaxed) / 4;
         unsigned slot = (engine * 2654435761u) >> 26;
         if (seen[slot].engine == engine && seen[slot].pair == pair) {
             g_esp += 16;                                     /* return address and 3 arguments (ret 0xC) */
@@ -546,4 +611,111 @@ void ss_fps_engine_sound(void (*lifted)(void))
         seen[slot].pair = pair;
     }
     lifted();
+}
+
+
+/* Method from back-on-air (xenophobentx, MIT), patch.cpp: measured hold.
+ * One line at playback start, then at most once per second or at shot end. */
+void ss_fps_replay(void (*lifted)(void))
+{
+    static uint32_t previous_manager;
+    static int was_playing, was_slow, hold;
+    static uint64_t start;
+    static unsigned ticks, updates;
+    static double game_seconds;
+    uint32_t manager = g_ecx;
+    uint64_t now = void_perf_now_ns();
+    int playing = MEM32(manager + 0x100) != 0;
+    int slow = playing && MEM32(manager + 0x108);
+    if (playing && (!was_playing || manager != previous_manager))
+        void_log("[fps] rewind start count=%u capacity=%u slow=%u", MEM32(manager + 0x128),
+                 MEM32(manager + 0x120), MEM32(manager + 0x108));
+    if (manager != previous_manager || slow != was_slow) {
+        if (was_slow && start && now > start && updates)
+            void_log("[fps] replay end game/wall=%.3f ticks=%u updates=%u hold=%d",
+                     game_seconds / ((now - start) / 1e9), ticks, updates, hold);
+        start = now; ticks = updates = 0; game_seconds = 0; hold = 0;
+    }
+    previous_manager = manager; was_playing = playing; was_slow = slow;
+    lifted();
+    if (!slow) return;
+    extern uint32_t ss_port_qa_value(int);
+    uint32_t bits = ss_port_qa_value(3);
+    float scale;
+    memcpy(&scale, &bits, sizeof scale);
+    ticks += g_eax; ++updates;
+    game_seconds += g_eax * (double)scale / 60.0;
+    if (now > start && now - start >= 250000000ull && !hold) {
+        double rate = game_seconds / ((now - start) / 1e9);
+        extern int void_net_session_active(void);
+        /* An existing 0.5x path must never acquire a second hold. */
+        if (atomic_load(&smooth_slowmo) && port_fps_target() == 60 && ss_fps_replay_fast(rate) &&
+            MEM32(0xD621A4) == 1 && !void_net_session_active() && !ss_online_active()) {
+            hold = 1;
+            void_log("[fps] replay measured game/wall=%.3f: hold enabled", rate);
+        }
+    }
+    if (!atomic_load(&smooth_slowmo) || port_fps_target() != 60 || !local_race()) hold = 0;
+    if (hold) atomic_store(&replay_hold_frame, 1);
+    if (now - start >= 1000000000ull) {
+        void_log("[fps] replay game/wall=%.3f ticks=%u updates=%u playing=%u slow=%u hold=%d",
+                 game_seconds / ((now - start) / 1e9), ticks, updates,
+                 MEM32(manager + 0x100), MEM32(manager + 0x108), hold);
+        start = now; ticks = updates = 0; game_seconds = 0;
+    }
+}
+
+/* Method from back-on-air (xenophobentx, MIT), patch.cpp (02f2ede5ff9f).
+ * Scale only within the controller; the read-side QA adapter composes cheats. */
+void ss_fps_controller(void (*lifted)(void))
+{
+    uint32_t saved = controller;
+    atomic_store(&smooth_picture, 0);
+    controller = g_ecx; half_step = 0; step_scale = 1.0f; final_ticks = 0;
+    lifted();
+    if (half_step)
+        MEMF(controller + 0x1A740) -= final_ticks * (1.0f - step_scale) / 60.0f;
+    half_step = 0; step_scale = 1.0f; controller = saved;
+}
+
+struct timeline_phase { uint32_t manager; float remainder; };
+static struct timeline_phase timelines[64];
+
+void ss_fps_start(void (*lifted)(void))
+{
+    memset(timelines, 0, sizeof timelines);
+    memset(counter_phase, 0, sizeof counter_phase);
+    lifted();
+}
+
+/* Timelines consume whole 1/60 s frames, not physics half steps. */
+void ss_fps_timeline(void (*lifted)(void))
+{
+    if (!half_step) { lifted(); return; }
+    int32_t ticks = (int32_t)MEM32(g_esp + 4);
+    if (ticks <= 0) { lifted(); return; }
+    struct timeline_phase *entry = NULL;
+    for (unsigned i = 0; i < 64; ++i) {
+        if (timelines[i].manager == g_ecx) { entry = &timelines[i]; break; }
+        if (!timelines[i].manager && !entry) entry = &timelines[i];
+    }
+    /* Spare slots also cover temporary managers. */
+    if (!entry) { lifted(); return; }
+    entry->manager = g_ecx;
+    unsigned whole = ss_fps_whole(&entry->remainder, ticks * step_scale);
+    /* Zero-time updates still consume contacts, clear events and finish setup. */
+    MEM32(g_esp + 4) = whole;
+    lifted();
+}
+
+void ss_fps_replay_request(void (*lifted)(void))
+{
+    /* Record durations can span several ticks; poses retain only 360 ticks. */
+    if (MEM32(g_esp + 4) > 360) MEM32(g_esp + 4) = 360;
+    lifted();
+}
+
+unsigned ss_fps_counter_step(unsigned which)
+{
+    return half_step ? ss_fps_whole(&counter_phase[which & 1], step_scale) : 1;
 }

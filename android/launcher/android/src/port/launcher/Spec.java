@@ -170,6 +170,7 @@ final class Spec {
     final List<Folder> folders = new ArrayList<>();
     final List<Category> categories = new ArrayList<>();
     final List<License> licenses = new ArrayList<>();
+    Object credits;
     final JSONObject theme, build;
 
     private static Spec loaded;
@@ -211,6 +212,7 @@ final class Spec {
         hyperosNotice = app.optBoolean("gameModeNotice", true);
         strings(app.optJSONArray("languages"), languages);
         if (languages.isEmpty()) languages.add("en");
+        credits = app.opt("credits");
         JSONArray texts = app.optJSONArray("licenses");
         if (texts != null) for (int i = 0; i < texts.length(); ++i) {
             JSONObject entry = texts.optJSONObject(i);

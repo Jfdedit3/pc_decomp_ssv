@@ -25,12 +25,22 @@ final class GamepadInput {
     }
 
     int deviceId() { return deviceId; }
+    void promptSource() { GameActivity.nativeController(0x10000002 | source, 0, 0, 0, 0, 0, 0); }
 
     /** A stick, trigger or the cross is really held, not only trembling around its middle. */
     static boolean moved(MotionEvent event) {
-        for (int axis : new int[] {MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ, MotionEvent.AXIS_LTRIGGER,
-            MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS, MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y})
-            if (Math.abs(event.getAxisValue(axis)) > .3f) return true;
+        if (event.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
+        boolean alternate = range(event, MotionEvent.AXIS_RX) != null && range(event, MotionEvent.AXIS_RY) != null;
+        for (int control : new int[] {MotionEvent.AXIS_X, MotionEvent.AXIS_Y,
+            alternate ? MotionEvent.AXIS_RX : MotionEvent.AXIS_Z, alternate ? MotionEvent.AXIS_RY : MotionEvent.AXIS_RZ,
+            MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y})
+            if (Math.abs(axis(event, control, false)) > .3f) return true;
+        for (int control : new int[] {MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS, MotionEvent.AXIS_BRAKE})
+            if (axis(event, control, true) > .3f) return true;
+        if (alternate && range(event, MotionEvent.AXIS_LTRIGGER) == null && range(event, MotionEvent.AXIS_BRAKE) == null &&
+            axis(event, MotionEvent.AXIS_Z, true) > .3f) return true;
+        if (alternate && range(event, MotionEvent.AXIS_RTRIGGER) == null && range(event, MotionEvent.AXIS_GAS) == null &&
+            axis(event, MotionEvent.AXIS_RZ, true) > .3f) return true;
         return false;
     }
 

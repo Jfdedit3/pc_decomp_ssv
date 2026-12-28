@@ -9191,7 +9191,7 @@ static void vk_dump_pass(void *const targets[4])
 {
     unsigned seq = vk_dump_seq++;
     char dir[1024], path[1200];
-    snprintf(dir, sizeof dir, "%s/rtdump", "/sdcard/SplitSecond");
+    snprintf(dir, sizeof dir, "%s/rtdump", void_data_dir());
     if (mkdir(dir, 0777) && access(dir, F_OK)) { vk_trace("dump mkdir failed"); return; }
     for (unsigned i = 0; i < 4; ++i) {
         vimg *im = img_find(targets[i]);

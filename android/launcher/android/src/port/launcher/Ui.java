@@ -561,8 +561,12 @@ final class Ui {
     /** A tappable choice: title, hint, a stroke when chosen, faded when unavailable. */
     /** A selectable row; the hint may carry spans (the renderer row's green texture line). */
     View choice(String title, CharSequence hint, boolean chosen, boolean available, Runnable action) {
+        return choice(title, hint, chosen, available, false, action);
+    }
+
+    View choice(String title, CharSequence hint, boolean chosen, boolean available, boolean compact, Runnable action) {
         LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.VERTICAL);
+        row.setOrientation(compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         row.setTag(title);
         row.setSelected(chosen);
         row.setEnabled(available);
@@ -572,17 +576,40 @@ final class Ui {
         bg.setColor(cell);
         if (chosen) bg.setStroke(dp(2), accent);
         row.setBackground(bg);
-        row.addView(label(title, 15, available ? text : muted));
-        if (hint != null && hint.length() > 0) row.addView(label(hint, 12, muted));
+        if (compact) {
+            row.setMinimumHeight(dp(48));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(label(title, 15, text), new LinearLayout.LayoutParams(0, -2, 1));
+            TextView value = label(hint, 14, accent);
+            value.setGravity(Gravity.END);
+            value.setPaddingRelative(dp(8), 0, 0, 0);
+            row.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
+        } else {
+            row.addView(label(title, 15, available ? text : muted));
+            if (hint != null && hint.length() > 0) row.addView(label(hint, 12, muted));
+        }
         row.setAlpha(available ? 1f : 0.55f);
         if (action != null) {
             row.setFocusable(true);
             row.setOnClickListener(v -> action.run());
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(8);
+        lp.topMargin = dp(compact ? 4 : 8);
         row.setLayoutParams(lp);
         return row;
+    }
+
+    AlertDialog.Builder choiceDialog(String title, String hint) {
+        if (hint.isEmpty()) return dialog().setTitle(title);
+        // A message replaces Android's single-choice list. Keep the help in its header instead.
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(24), dp(14), dp(24), dp(6));
+        TextView heading = label(title, 18, text);
+        heading.setTypeface(bold);
+        header.addView(heading);
+        header.addView(label(hint, 13, muted));
+        return dialog().setCustomTitle(header);
     }
 
     ProgressBar progress() {

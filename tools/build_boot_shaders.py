@@ -11,6 +11,9 @@ from pathlib import Path
 import struct
 
 ROOT=Path(__file__).resolve().parents[1]
+# The compiler writes this name into a debug comment. Without one it takes the current folder and an address of this
+# process, and it puts the current folder in front of a relative name.
+SOURCE_NAME=b'C:\\shader.hlsl'
 
 def fnv(data):
  h=0xcbf29ce484222325
@@ -58,7 +61,7 @@ def main():
   if fields['profile']==b'vs_2_0' and row in source and b'texgen[' in source:
    source=source.replace(row,row+b'  opos.x *= 1 + mvp[1].z * step(mvp[0].z, abs(opos.x));\n')
   code=C.c_void_p();err=C.c_void_p()
-  hr=compile(source,len(source),None,defines,None,fields['function'],fields['profile'],flags,0,C.byref(code),C.byref(err))
+  hr=compile(source,len(source),SOURCE_NAME,defines,None,fields['function'],fields['profile'],flags,0,C.byref(code),C.byref(err))
   messages=blob_bytes(err);bytecode=blob_bytes(code)
   if hr<0:raise RuntimeError(f'{req.name}: HRESULT {hr & 0xffffffff:08x}: {messages.decode(errors="replace")}')
   version=struct.unpack_from('<I',bytecode)[0]

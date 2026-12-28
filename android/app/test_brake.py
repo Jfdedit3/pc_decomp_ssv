@@ -32,6 +32,12 @@ __declspec(dllexport) int merge(void) {
     t.rt=1; r=ss_pad_brake_help(t,1); if(r.lt || r.rt) return 5;                 /* only the gas away */
     return 0;
 }
+__declspec(dllexport) int interrupt(const float (*line)[2],int level,float height,float slide) {
+    static const float numbers[SS_NUMBERS]=NUMBERS;
+    ss_brake_state s={100,100,0,1}; float move[2]={1,0}, nose[2]={1,slide}, ahead[2]={1,0};
+    float help=ss_brake_step(&s,numbers,line,20,0,0,50,move,nose,ahead,height,0,1.f/60,level,0);
+    return help!=0 || s.on!=0 || s.need!=0 || s.wide!=0;
+}
 ''')
 subprocess.run([str(bin_dir/'clang.exe'), '--target=x86_64-pc-windows-msvc', '-c', '-O0', '-fno-builtin', '-nostdinc', '-I'+str(OUT), '-I'+str(ROOT/'android/host'), str(OUT/'brake.c'), '-o', str(OUT/'brake.obj')], check=True)
 subprocess.run([str(bin_dir/'ld.lld.exe'), '-flavor', 'link', '/dll', '/noentry', '/nodefaultlib', '/out:'+str(OUT/'brake.dll'), str(OUT/'brake.obj'), str(ucrt)], check=True)
@@ -80,6 +86,21 @@ assert not braked(drive(bend(35), 48, gas=0)), 'slow enough already'
 assert not braked(drive(bend(250, 150), 120, 3)), 'a wide bend goes with full gas'
 assert not braked(drive(road((250, 0), (7, 60), (7, -60), (300, 0)), 115)), 'a kink in the line is no corner'
 assert not braked(drive(bend(35), 115, 3, height=2.5)), 'no brake in the air'
+for level in (1, 2, 3, 4):
+    for height in (-10., -4.01, 4.01, float('nan')):
+        assert not braked(drive(bend(35), 115, level, height=height)), ('reject other decks', level, height)
+    assert not braked(drive(bend(35), 115, level, slide=.7)), ('no assist in a drift', level)
+    assert not braked(drive(straight, 125, level)), ('straight with no corner', level)
+for side in (1, -1):
+    release = braked(drive(bend(24, 38, side), 115, 4))
+    normal = braked(drive(bend(24, 38, side), 115, 2))
+    assert release and max(e[2] for e in release) < .0011, 'release mode never brakes'
+    assert release[0][0] < normal[0][0], 'release starts earlier than normal braking'
+    wide_release = braked(drive(straight, 100, 4, wide=.4 * side))
+    assert wide_release and max(e[2] for e in wide_release) < .0011, 'running wide only releases gas'
+fixture = (F * 2 * 20)(*[(F * 2)(k * 3.6, 0) for k in range(20)])
+for level, height, slide in ((0, 0, 0), (5, 0, 0), (4, -10, 0), (2, 3, 0), (4, 0, 1), (2, 0, 1)):
+    assert dll.interrupt(fixture, level, F(height), F(slide)) == 0, ('active help stops immediately', level, height, slide)
 assert not braked(drive(bend(35), 115, 3, slide=.7)), 'a drift is not braked'
 near = [e for e in drive(bend(35), 100, 3, steer=.9) if e[0] < 225 and e[2] > 0]
 assert near and max(e[2] for e in near) < .01, 'with the wheel turned only the gas goes for a corner ahead'
@@ -87,4 +108,4 @@ assert not braked(drive(bend(35), 115, 3, backwards=True)), 'not on the way back
 assert not braked(drive(straight, 115, 3, broken=True)), 'an old point at the end of the line is no corner'
 runs = sum(1 for a, b in zip(drive(bend(35), 115), drive(bend(35), 115)[1:]) if a[2] == 0 and b[2] > 0)
 assert runs <= 3, ('one corner is braked in a few pushes', runs)
-print('brake help: straight, corners left and right at three strengths, running wide, wide bend, kink, air, drift, wrong way, broken line, own brake passed')
+print('brake help: legacy strengths, release-only mode and earlier onset, both decks, immediate drift/invalid-state rejection, straight, corners, wide, kink, air, wrong way, broken line, own brake passed')

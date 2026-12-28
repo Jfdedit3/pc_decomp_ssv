@@ -31,6 +31,11 @@ __declspec(dllexport) int test_all(void) {
     ss_pad_dijoystate(m,out); memcpy(&v,out,4); if(v!=-32767) return 3;
     memcpy(&v,out+8,4); if(v!=-24575) return 4;
     if(out[48]!=128 || out[49]!=128 || out[50]) return 5;
+    const uint16_t buttons[10]={0x1000,0x2000,0x4000,0x8000,0x100,0x200,0x20,0x10,0x40,0x80};
+    for (int i=0;i<10;++i) {
+        a=(ss_pad_source){0}; a.buttons=buttons[i]; ss_pad_dijoystate(a,out);
+        for (int j=0;j<10;++j) if (out[48+j]!=(i==j?128:0)) return 20+i;
+    }
     a=(ss_pad_source){0}; b=(ss_pad_source){0}; b.lx=1; b.ry=1; b.buttons=0x8010;
     ss_pad_dijoystate(ss_pad_merge(a,b),out);
     memcpy(&v,out,4); if(v!=32767) return 6;

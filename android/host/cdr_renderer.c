@@ -13,13 +13,6 @@ static const char *renderer_env(void)
     return r && r[0] ? r : "gles";
 }
 
-/* Owner's decision of 2026-12-23: this package offers OpenGL ES only. The Vulkan sources stay; a build with
- * -DSS_VULKAN_RENDERER=1 (and the mode back in port.json) offers them again. A "vulkan" still stored by an
- * earlier version, in the launcher's file or in an old start intent, starts OpenGL ES. */
-#ifndef SS_VULKAN_RENDERER
-#define SS_VULKAN_RENDERER 0
-#endif
-
 /* Launch configuration is immutable once game/render threads start. Publish
  * both choices together, avoiding environment scans in every draw/state call. */
 static pthread_once_t renderer_once = PTHREAD_ONCE_INIT;
@@ -32,6 +25,7 @@ static void select_renderer(void)
         (!strcmp(r, "vulkan") || !strcmp(r, "turnip") || !strcmp(r, "panvk") ||
          !strncmp(r, "vulkan-", 7)) ? 1 : -1;
 #if !SS_VULKAN_RENDERER
+    /* A "vulkan" still stored by an earlier version, in the launcher's file or in an old start intent. */
     if (kind) {
         void_log("[renderer] \"%s\" is not offered in this package: OpenGL ES", r);
         kind = 0;
@@ -54,7 +48,9 @@ int cdr_renderer_kind(void)
     return kind;
 }
 
+#if SS_VULKAN_RENDERER
 int cdr_renderer_is_vulkan(void) { return cdr_renderer_kind() == 1; }
+#endif
 int cdr_vulkan_driver_kind(void) { (void)cdr_renderer_kind(); return selected_driver; }
 
 int cdr_renderer_loads_dxvk(void) { return 0; }

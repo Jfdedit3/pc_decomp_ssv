@@ -69,7 +69,7 @@ def local_stack(body, strict=True):
     calls and actual scheduler handovers. Window-edge entries stay lifted.
     """
     lines = body.splitlines(keepends=True)
-    code = [line.split(' /*')[0].strip() for line in lines]
+    code = [re.sub(r'/\*.*?\*/', '', line).strip() for line in lines]
     labels = {m[1]: i for i, line in enumerate(code)
               if (m := re.match(r'(L_[0-9A-F]{8}):', line))}
     depth, pending = {0: 0}, [0]
@@ -104,15 +104,17 @@ def local_stack(body, strict=True):
         return '\n'.join(f'    _ss_r_{r}={r};' for r in registers)+'\n'
     def publish(d):
         return (f'\n#ifdef RECOMP_X87_WINDOW\n    g_fp_sp=_ss_rsp-{d};\n#endif\n'
-                f'    _fp_top=_ss_rtop+{d};\n' +
+                f'    _fp_top=_ss_rtop+{d}; g_fpu_tw=_ss_rtags & ~({tag_mask(d)});\n' +
                 '\n'.join(f'    _st[{i}]={value(d-1-i)}; g_st_i64[{i}]={shadow(d-1-i)};' for i in range(8))+'\n')
+    def tag_mask(d):
+        return ' | '.join(f'(3u << (2*((g_fpu_top_bias-(unsigned)(_ss_rtop+{j}))&7)))' for j in range(1,d+1)) or '0u'
     def reload(d):
         return ('\n#ifdef RECOMP_X87_WINDOW\n    _ss_rsp=g_fp_sp+'+str(d)+';\n#endif\n'
-                f'    _ss_rtop=_fp_top-{d};\n' +
+                f'    _ss_rtop=_fp_top-{d}; _ss_rtags=g_fpu_tw | ({tag_mask(d)});\n' +
                 '\n'.join(f'    {value(d-1-i)}=_st[{i}]; {shadow(d-1-i)}=g_st_i64[{i}];' for i in range(8))+'\n')
     declarations = ('\n    /* SS_DSP_REGION serial=0 branch=0x1006C4AC */\n'
                     '    /* SS_DSP_SCALAR_BEGIN */ /* whole-function x87 locals */\n'
-                    '    int _ss_rtop=_fp_top;\n#ifdef RECOMP_X87_WINDOW\n    int _ss_rsp=g_fp_sp;\n#endif\n')
+                    '    int _ss_rtop=_fp_top; uint16_t _ss_rtags=g_fpu_tw;\n#ifdef RECOMP_X87_WINDOW\n    int _ss_rsp=g_fp_sp;\n#endif\n')
     for slot in range(-8, maximum):
         init = f'_st[{-1-slot}]' if slot < 0 else '0.0'
         ish = f'g_st_i64[{-1-slot}]' if slot < 0 else '0'
@@ -130,10 +132,15 @@ def local_stack(body, strict=True):
             nonlocal current
             if m[0] == 'fp_pop()':
                 current -= 1
-                # The runtime clears the newly exposed bottom slot on each pop.
-                return f'({value(current-8)}=0.0, {shadow(current-8)}=0, {value(current)})'
+                # Pop rotates the stale payload into the visible bottom slot.
+                return f'({value(current-8)}={value(current)}, {shadow(current-8)}={shadow(current)}, {value(current)})'
             return (value if m[1] is not None else shadow)(current-1-int(m[1] or m[2]))
-        plain, *comment = line.split(' /*', 1)
+        plain = re.sub(r'/\*.*?\*/', '', line)
+        comment = re.search(r'/\* 0x[0-9A-F]{8}:.*?\*/', line)
+        for occupy in re.finditer(r'fp_occupy\((\d+)\);', plain):
+            if int(occupy[1]) >= d:
+                raise ValueError('Reverb FST touches an unoccupied local slot')
+        plain = re.sub(r'fp_occupy\(\d+\);', '', plain)
         parity='RECOMP_PF((_flag_a & _flag_b), 24)'
         if parity in plain:
             prior=next((j for j in range(i-1,max(-1,i-7),-1) if '_flag_a =' in code[j]),None)
@@ -146,10 +153,15 @@ def local_stack(body, strict=True):
         # float->double->float is not an identity in a DAZ/FZ environment.
         if strict:
             plain = preserve_float_loads(plain)
-        if m := re.fullmatch(r'\s*fp_push\((.*)\);\s*', plain):
+        # FNSTSW observes the local depth even before a scheduler handover.
+        plain = plain.replace('lift32_status()', f'((lift32_status() & ~0x3800u) | (((g_fpu_top_bias-(unsigned)(_ss_rtop+{d}))&7u)<<11))')
+        if m := re.fullmatch(r'\s*\{ double _v = _st\[(\d+)\]; int64_t _s = g_st_i64\[\d+\]; fp_push\(_v\); g_st_i64\[0\] = _s; \}\s*', plain):
+            slot=d-1-int(m[1])
+            replacement=f'    {value(d)}={value(slot)}; {shadow(d)}={shadow(slot)}; lift32_clear_c1();'
+        elif m := re.fullmatch(r'\s*fp_push\((.*)\);\s*', plain):
             expr = token.sub(rewrite, m[1])
             assert current == d
-            replacement = f'    {value(d)}=(double)({expr}); {shadow(d)}=0;'
+            replacement = f'    {value(d)}=(double)({expr}); {shadow(d)}=0; lift32_clear_c1();'
         elif m := re.fullmatch(r'\s*fp_xch\((\d+)\);\s*', plain):
             a, b = d-1, d-1-int(m[1])
             replacement = (f'    {{ double t={value(a)}; {value(a)}={value(b)}; {value(b)}=t; '
@@ -183,7 +195,7 @@ def local_stack(body, strict=True):
                 raise ValueError('Reverb return unexpectedly changes x87 depth')
             replacement = publish(d) + replacement.replace('RECOMP_REGS_OUT();',publish_gp()+'    RECOMP_REGS_OUT();')
         if comment:
-            replacement += ' /*' + comment[0].rstrip('\n')
+            replacement += ' ' + comment[0]
         result.append(replacement+'\n')
     transformed = ''.join(result)
     marker = '    RECOMP_ENTER(0x1006C4ACu);'
@@ -198,6 +210,8 @@ entry_guard = r'''
     uint32_t _ss_frames=MEM32(esp+16),_ss_channels=MEM32(esp+12);
     int _ss_ok=_ss_native_dsp && ecx && MEM32(esp+4) && MEM32(esp+8) &&
         _ss_frames>0 && _ss_frames<=1024 && (_ss_channels==1 || _ss_channels==2 || _ss_channels==6);
+    /* The local body needs seven empty slots above the caller's ST(0). */
+    _ss_ok=_ss_ok && (g_fpu_tw | (3u << (2*((g_fpu_top_bias-(unsigned)_fp_top)&7))))==65535u;
 #ifdef RECOMP_X87_WINDOW
     /* No recenter can occur in the local body or its one-level downmix helper. */
     _ss_ok=_ss_ok && g_fp_sp>16 && g_fp_sp<240;

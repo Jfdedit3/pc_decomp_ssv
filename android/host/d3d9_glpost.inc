@@ -276,7 +276,10 @@ static const char post_eighth[] = POST_HEAD
     "    }\n"
     "    color = sum * 0.0625;\n"
     "}\n";
+/* back-on-air src/deband.cpp (xenophobentx, MIT): dither both 8-bit writes. */
 #define POST_TONE \
+    "uniform bool boa_deband;\n" \
+    "highp float boa_noise() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }\n" \
     "uniform sampler2D exposure;\n" \
     "uniform sampler2D bloom;\n" \
     "const float FLT_MAX = 1e38;\n" \
@@ -303,7 +306,9 @@ static const char post_eighth[] = POST_HEAD
     "    r1 = texture(bloom, uv0.zw);\n" \
     "    r2.xyz = exp2(log2(r1.xyz) * k[3].xxx);\n" \
     "    r1.xyz = vec3(1.0) - clamp(r2.xyz, 0.0, 1.0);\n" \
-    "    return vec4(encode(r0.xyz * r1.xyz + r2.xyz), s.w);\n" \
+    "    highp vec3 L = r0.xyz * r1.xyz + r2.xyz;\n" \
+    "    if (boa_deband) L += vec3(boa_noise()) * max(2.2749 * pow(max(L, vec3(0.0)), vec3(1.0/1.714)), vec3(1.0/12.92));\n" \
+    "    return vec4(encode(L), s.w);\n" \
     "}\n"
 static const char post_tone[] = POST_HEAD POST_TONE
     "void main()\n"
@@ -358,6 +363,7 @@ static const char post_grade[] = POST_HEAD POST_TONE
     "    r0.w = r0.w * r0.w;\n"
     "    r0.w = r1.x * r0.w;\n"
     "    color.xyz = r0.www * r0.xyz + r4.xyz;\n"
+    "    if (boa_deband) color.xyz += vec3(boa_noise());\n"
     "}\n";
 
 /* The depth of the lighting pass before anything is drawn in it (light_depth, d3d9_gllight.inc); "bloom" is unit 3. */
@@ -411,6 +417,7 @@ static int post_ready(int which)
     post_program[which].at = glGetUniformLocation(gl, "at[0]");
     post_program[which].k = glGetUniformLocation(gl, "k[0]");
     glUseProgram(gl);
+    glUniform1i(glGetUniformLocation(gl, "boa_deband"), ss_boa_get(BOA_DEBAND));
     d3d_shader_forget_current();
     for (int i = 0; i < 5; ++i) {
         GLint at = glGetUniformLocation(gl, samplers[i]);
@@ -727,6 +734,8 @@ static int post_take(d3d_device *d, uint32_t primitive, uint32_t start_vertex, u
         post_flush(NULL);
         post_make();                   /* nothing in a usual frame: the scene was overwritten, the last composite is LOST */
         post_now = post_off ? 0 : gles_post & 7;
+        /* Spatial filtering needs the tone-mapped input, on both views and every quality. */
+        if (ss_boa_get(BOA_AA) || ss_boa_get(BOA_SHARPEN)) post_now &= ~POST_GRADE;
         if (!(post_now & POST_COMPOSITE)) post_now &= ~POST_GRADE;
         static unsigned epoch, said;
         int other = post_comp.state && post_comp.tex != post_name(d->rt[0]);       /* its last composite cannot be followed any longer */

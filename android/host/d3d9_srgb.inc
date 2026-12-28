@@ -2,7 +2,9 @@
  * use highp explicitly; neither conversion ever changes the sampled alpha. */
 #include "d3d9_glfade.inc"
 #include "d3d9_glblur.inc"
+#include "d3d9_boa.inc"
 
+/* Key bits 20, 21, 23: debanding, FXAA and sharpening in the existing picture passes. */
 /* Key bit 26: the lighting shader without shadow look-ups where the sun gives no light (option gles-light-sun, d3d9_gllight.inc).
  * Key bit 27: the motion blur finds its matrix by number (option gles-blur, d3d9_glblur.inc).
  * Key bit 29: without the discard of the fade (option gles-fade, d3d9_glfade.inc).
@@ -71,8 +73,269 @@ static char *depth_left_source(const char *source, uint32_t which)
     return text;
 }
 
+/* Recognize the translator's literal declarations. A register macro can evaluate
+ * its subscript three times, or hide control flow from the line rewriter. */
+static int srgb_flat_decl(const char *line, unsigned *outputs, unsigned *aliases)
+{
+    static const char *const forms[] = {
+        "#version 310 es", "#define texture2D texture", "#define texture2DLod textureLod",
+        "#define texture2DProj textureProj", "#define texture2DGrad textureGrad",
+        "#define texture2DProjGrad textureProjGrad", "#define texture3D texture",
+        "#define texture3DLod textureLod", "#define textureCube texture",
+        "#define textureCubeLod textureLod", "#define texture2DRect texture",
+        "#define texture2DRectProj textureProj", "#define texture2DRectLod textureLod",
+        "#define ps_c@ ps_uniforms_vec4[@]", "#define ps_v@ io_@_@", "#define ps_t@ io_@_@",
+        "#define ps_oDepth gl_FragDepth", "#define ps_oC$ _gl_FragData_$",
+        "layout(location = $) out highp vec4 _gl_FragData_$;", "layout(location=$) out vec4 _gl_FragData_$;",
+        "layout(location=$) out highp vec4 _gl_FragData_$;", "layout(location = $) out vec4 _gl_FragData_$;",
+        "layout(location=$) out highp vec4 ps_oC$;", "layout(location = $) out vec4 ps_oC$;",
+        "layout(location = $) out highp vec4 ps_oC$;", "layout(location=$) out vec4 ps_oC$;",
+        "precision highp float;", "precision highp sampler2D;", "precision highp samplerCube;",
+        "precision highp sampler3D;", "precision mediump int;", "vec4 ps_r@;", "highp vec4 ps_r@;",
+        "uniform vec4 ps_uniforms_vec4[@];", "uniform vec2 vposFlip;", "uniform int vpAlphaFunc;",
+        "uniform float vpAlphaRef;", "uniform sampler2D ps_s@;", "uniform highp sampler2D ps_s@;",
+        "uniform samplerCube ps_s@;", "uniform sampler3D ps_s@;", "in highp vec4 io_@_@;",
+        "centroid in highp vec4 io_@_@;", "const float FLT_MAX = 1e38;"
+    };
+    /* @ is a canonical decimal field, $ the same output slot on both sides. */
+    for (size_t i = 0; i < sizeof forms / sizeof *forms; ++i) {
+        const char *p = line, *f = forms[i];
+        char slot = 0;
+        for (; *f; ++f) {
+            if (*f == '@') {
+                size_t n = strspn(p, "0123456789");
+                if (!n || n > 3 || (n > 1 && *p == '0')) break;
+                p += n;
+            } else if (*f == '$') {
+                if (*p < '0' || *p > '3' || (slot && *p != slot)) break;
+                slot = *p++;
+            } else if (*p != *f) break;
+            else ++p;
+        }
+        if (*f || *p) continue;
+        if (slot) {
+            unsigned bit = 1u << (slot - '0');
+            if (*line == '#') {
+                if (!(*aliases & bit)) return 0;
+                *aliases &= ~bit;
+            } else {
+                if (*outputs & bit) return 0;
+                *outputs |= bit;
+                if (strstr(line, "_gl_FragData_")) *aliases |= bit;
+            }
+        }
+        return 1;
+    }
+    /* Literal vector constants have no identifiers on the right. */
+    int at = 0;
+    sscanf(line, "const vec4 ps_c%*3[0-9] = vec4(%n", &at);
+    if (!at) sscanf(line, "const ivec4 ps_i%*3[0-9] = ivec4(%n", &at);
+    return at && !strcmp(line + at + strspn(line + at, "0123456789., -"), ");");
+}
+
+/* cdr_shader_patch.c emits either one test or all seven. Do not inline arbitrary
+ * helpers into main's scope, even if they have the right name. */
+static int srgb_flat_alpha(const char *body)
+{
+    static const char start[] = "\tfloat a = floor(clamp(ps_oC0.a, 0.0, 1.0) * 255.0 + 0.5);\n\tbool pass = ";
+    static const char *const test[] = { "false", "a < vpAlphaRef", "a == vpAlphaRef", "a <= vpAlphaRef",
+        "a > vpAlphaRef", "a != vpAlphaRef", "a >= vpAlphaRef" };
+    if (strncmp(body, start, sizeof start - 1)) return 0;
+    body += sizeof start - 1;
+    int general = !strncmp(body, "true;\n", 6);
+    if (general) body += 6;
+    for (unsigned i = 0; i < 7; ++i) {
+        char line[80];
+        if (general) snprintf(line, sizeof line, "\t%sif (vpAlphaFunc == %u) pass = %s;\n", i ? "else " : "", i + 1, test[i]);
+        else snprintf(line, sizeof line, "%s;\n", test[i]);
+        if (!strncmp(body, line, strlen(line))) {
+            body += strlen(line);
+            if (!general) break;
+        } else if (general || i == 6) return 0;
+    }
+    return !strcmp(body, "\tif (!pass) discard;\n}");
+}
+
+/* Only a complete, unmodified sample may be decoded after its assignment.
+ * Keep the original lvalue spelling. Reject nested reads and expression destinations. */
+static int srgb_flat_assignment(const char *s, uint32_t key, char dest[12])
+{
+    int output = !strncmp(s, "ps_oC", 5);
+    const char *number = s + (output ? 5 : 4);
+    size_t digits = strspn(number, "0123456789");
+    if (!digits || digits > 3 || (digits > 1 && *number == '0') || atoi(number) >= (output ? 4 : 256)) return -1;
+    const char *p = number + digits;
+    size_t n = (size_t)(p - s);
+    if (*p == '.') {
+        ++p;
+        size_t mask = strspn(p, "xyzw");
+        if (!mask || mask > 4) return -1;
+        p += mask;
+    }
+    if (strncmp(p, " = ", 3)) return -1;
+    const char *rhs = p + 3;
+    if (!strstr(rhs, "texture") && !strstr(rhs, "ps_s")) {
+        for (const char *q = rhs; *q; ++q)
+            if (*q == '=' && !strchr("!=<>", q[-1]) && q[1] != '=') return -1;
+        return 0;
+    }
+    char op[24], unit[3];
+    int at = 0;
+    if (p != s + n || sscanf(rhs, "%23[a-zA-Z0-9](ps_s%2[0-9], %n", op, unit, &at) != 2 || !at ||
+        (*unit == '0' && unit[1]) || atoi(unit) >= 16) return -1;
+    if (strcmp(op, "texture2D") && strcmp(op, "textureCube") && strcmp(op, "texture3D") &&
+        strcmp(op, "texture2DLod") && strcmp(op, "texture2DGrad") && strcmp(op, "texture2DProj")) return -1;
+    const char *args = rhs + at;
+    if (!strncmp(args, "vec2(", 5)) {
+        args += 5;
+        if (strcmp(args + strspn(args, "0123456789., "), "));")) return -1;
+    } else if (strncmp(args, "ps_", 3) || strstr(args, "ps_s") ||
+        strcmp(args + strspn(args, "ps_rvtc0123456789.xyzw, "), ");")) return -1;
+    memcpy(dest, s, n); dest[n] = 0;
+    return (key >> atoi(unit)) & 1u;
+}
+
+/* A failed Midgard pair keeps the general alpha tail, inlined with exact RGB conversion. */
+static char *srgb_flat_source(const char *source, uint32_t key)
+{
+    const uint32_t filter = key & ((1u << 21) | (1u << 23));
+    /* The filter moves s10 reads into expressions. Only other samplers can
+     * be decoded independently before inserting that pass. */
+    if ((key >> 24) || (filter && (key & (1u << 10))) || strstr(source, "boa_")) return NULL;
+    if (!strstr(source, "precision highp float;") || strstr(source, "//") || strstr(source, "/*") ||
+        strpbrk(source, "\\\r") || strstr(source, "return") || strstr(source, "port_flat") || strstr(source, "port_srgb") || strstr(source, "ff_")) return NULL;
+    size_t len = strlen(source);
+    if (len > (SIZE_MAX - 4096) / 8) return NULL;
+    size_t cap = len * 8 + 4096;
+    char *flat = strdup(source), *text = malloc(cap), *w = text;
+    if (!flat || !text) { free(flat); free(text); return NULL; }
+    const char *alpha = NULL;
+    unsigned outputs = 0, aliases = 0;
+    int depth = 0, main_seen = 0, called = 0;
+    for (char *p = flat, *next; *p; p = next) {
+        next = p + strcspn(p, "\n");
+        int nl = *next != 0;
+        if (nl) *next++ = 0;
+        const char *s = p + strspn(p, " \t");
+        char dest[12];
+        int decode = 0;
+        if (!*s) {
+            /* Preserve empty lines, including a removed alpha call. */
+        } else if (!depth) {
+            if (main_seen) goto unknown;
+            if (!strcmp(s, "void main()") || !strcmp(s, "void main() {")) {
+                if (s != p || !outputs || aliases) goto unknown;
+                main_seen = 1;
+                if (!strchr(s, '{')) {
+                    if (strncmp(next, "{\n", 2)) goto unknown;
+                    next[-1] = '\n'; next[1] = 0; next += 2;
+                }
+                depth = 1;
+            } else if (!strcmp(s, "void void_alpha_test() {")) {
+                /* The only permitted helper. Its locals remain in their own block. */
+                if (alpha || !nl || s != p) goto unknown;
+                alpha = next - 2;
+                next[-1] = '\n';
+                char *end = strstr(next, "\n}\n");
+                if (!end) goto unknown;
+                end[2] = 0;
+                if (!srgb_flat_alpha(next)) goto unknown;
+                next = end + 3;
+                p = end + 2;
+            } else if (!srgb_flat_decl(s, &outputs, &aliases)) goto unknown;
+        } else if (!strcmp(s, "}")) {
+            --depth;
+        } else if (!strcmp(s, "void_alpha_test();")) {
+            if (!alpha || called || depth != 1 || strncmp(next, "}\n", 2)) goto unknown;
+            if (cap - (size_t)(w - text) < strlen(alpha) + (size_t)(s - p) + 1024) goto unknown;
+            called = 1;
+            memcpy(w, p, (size_t)(s - p)); w += s - p;
+            w += sprintf(w, "%s\n", alpha);
+            continue;
+        } else if (!strcmp(s, "} else {")) {
+            if (depth < 2) goto unknown;
+        } else if (!strcmp(s, "for (int rep1 = 0; rep1 < ps_i0.x; rep1++) {")) {
+            ++depth;
+        } else {
+            /* No local declaration may shadow an output, its alias, or an alpha uniform.
+             * Require braced control flow around every sample and the alpha tail. */
+            size_t n = strlen(s);
+            if (strpbrk(s, "#}[]") || strstr(s, "void_alpha_test") || strstr(s, "++") || strstr(s, "--")) goto unknown;
+            if (!strncmp(s, "if (", 4)) {
+                if (strstr(s, "texture") || strstr(s, "ps_s") || strchr(s, '=')) goto unknown;
+                if (!strcmp(s + n - 3, ") {") && !strchr(s, ';') && strchr(s, '{') == s + n - 1) ++depth;
+                else if (n < 10 || strcmp(s + n - 10, ") discard;") || strchr(s, '{') || strchr(s, ';') != s + n - 1) goto unknown;
+            } else {
+                if (strchr(s, '{') || strchr(s, ';') != s + n - 1) goto unknown;
+                if (!strncmp(s, "ps_r", 4) || !strncmp(s, "ps_oC", 5)) {
+                    decode = srgb_flat_assignment(s, key, dest);
+                    if (decode < 0) goto unknown;
+                } else if (strstr(s, "texture") || strstr(s, "ps_s")) goto unknown;
+                else if (strncmp(s, "ps_oDepth = ", 12) &&
+                    strcmp(s, "vec4 ps_vPos = vec4(gl_FragCoord.x, (gl_FragCoord.y * vposFlip.x) + vposFlip.y, gl_FragCoord.z, gl_FragCoord.w);") &&
+                    strcmp(s, "float ps_vFace = gl_FrontFacing ? 1.0 : -1.0;") &&
+                    strcmp(s, "discard;")) goto unknown;
+            }
+        }
+        size_t length = strlen(p);
+        if (cap - (size_t)(w - text) < length + 1280) goto unknown;
+        memcpy(w, p, length); w += length;
+        if (decode) w += sprintf(w, " { highp vec3 port_flat = clamp(%s.rgb, 0.0, 1.0); %s.rgb = mix(pow((port_flat + 0.055) / 1.055, vec3(2.4)), port_flat / 12.92, lessThanEqual(port_flat, vec3(0.04045))); }", dest, dest);
+        if (nl) *w++ = '\n';
+    }
+    if (depth || !main_seen || !!alpha != called) goto unknown;
+    for (unsigned i = 0; i < 4; ++i) {
+        char name[] = "ps_oC0";
+        name[5] += (char)i;
+        if (!(outputs & (1u << i)) && strstr(source, name)) goto unknown;
+    }
+    *w = 0;
+    free(flat);
+    if (filter) {
+        char *filtered = boa_filter_source(text, key);
+        free(text); text = filtered;
+        if (!text) return NULL;
+    }
+    if (key & (1u << 20)) {
+        char *debanded = boa_deband_source(text, !!(key & (1u << 16)));
+        free(text); text = debanded;
+        if (!text) return NULL;
+    }
+    if ((filter || (key & (1u << 20))) && (key & 0xF0000u)) {
+        /* The picture wrappers allocate only enough space for their own text. */
+        char *larger = realloc(text, strlen(text) + 1024);
+        if (!larger) { free(text); return NULL; }
+        text = larger;
+    }
+    if (key & 0xF0000u) {
+        char *last = strrchr(text, '}');
+        if (!last) { free(text); return NULL; }
+        w = last;
+        for (unsigned i = 0; i < 4; ++i) if (key & (1u << (16 + i))) {
+            char output[32]; snprintf(output, sizeof output, "ps_oC%u", i);
+            if (strstr(source, output)) w += sprintf(w,
+                "{ highp vec3 port_flat = clamp(%s.rgb, 0.0, 1.0); %s.rgb = mix(1.055 * pow(port_flat, vec3(1.0 / 2.4)) - 0.055, 12.92 * port_flat, lessThanEqual(port_flat, vec3(0.0031308))); }\n", output, output);
+        }
+        strcpy(w, "}\n");
+    }
+    return text;
+unknown:
+    free(flat); free(text); return NULL;
+}
+
 char *d3d_gl_srgb_source(const char *source, uint32_t key)
 {
+    if ((key & (1u << 22)) && (key & ((1u << 20) | (1u << 21) | (1u << 23)))) return srgb_flat_source(source, key);
+    if (key & ((1u << 21) | (1u << 23))) {
+        char *text = boa_filter_source(source, key);
+        char *result = d3d_gl_srgb_source(text, key & ~((1u << 21) | (1u << 23)));
+        free(text); return result;
+    }
+    if (key & 1u << 20) {
+        char *text = boa_deband_source(source, !!(key & 1u << 16));
+        char *result = d3d_gl_srgb_source(text, key & ~(1u << 20));
+        free(text); return result;
+    }
     if (key & 1u << 30) {
         static const char own[] = "texelFetch(ps_s3, ivec2(gl_FragCoord.xy), 0)";
         const char *at = strstr(source, "texture2D(ps_s3,"), *end = at;
@@ -117,6 +380,7 @@ char *d3d_gl_srgb_source(const char *source, uint32_t key)
         free(text);
         return result;
     }
+    if (key & (1u << 22)) return srgb_flat_source(source, key);
     if (!key) return strdup(source);
     const char *mainp = strstr(source, "void main(");
     if (!mainp) void_fatal("GLES sRGB variant has no main");

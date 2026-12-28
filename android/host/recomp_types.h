@@ -56,10 +56,10 @@
  * EH chain live in one struct per host thread, so guest threads no longer
  * share globals (prerequisite for running them in parallel). The lifted code
  * keeps its g_* names: each is a macro over void_cpu(). On AArch64 the pointer
- * sits in bionic's TLS_SLOT_APP (tpidr_el0[2], historically errno, unused by
- * bionic since Android 4.x): one mrs + one ldr, and the asm is pure (no memory
- * operand), so the compiler loads it once per function. The machine enter sets
- * the slot (threads.c void_cpu_bind) and checks that nobody else owns it.
+ * uses bionic's APP slot on API 29+, and the unused TSAN slot on API 26-28
+ * in this non-TSan process. The byte offset is chosen once at library load;
+ * the direct-slot asm is pure so the compiler loads it once per function.
+ * Machine enter binds the pointer before any lifted code can run.
  * Layout is the same in every TU (both x87 models are present). */
 #define VOID_CPU_PER_THREAD 1
 #define VOID_CPU_X87_SLOTS 256
@@ -85,7 +85,8 @@ void void_cpu_init(struct recomp_cpu *c);
 /* Model switch. Default VOID_CPU_GLOBAL: one shared struct at a constant
  * address (same code as the old separate globals; the machine lock swaps it
  * through void_regs_save/load). VOID_CPU_TLS: per-thread struct via tpidr_el0
- * slot 2 (needed for parallel guest threads; costs ~10% fps/GHz on .103,
+ * slot 2 on API 29+, slot 8 on older versions (needed for parallel guest
+ * threads; costs ~10% fps/GHz on .103,
  * gen 22 q1, from the dependent mrs+ldr at every lifted function entry). */
 /* #define VOID_CPU_TLS 1 */
 #if !defined(VOID_CPU_TLS)
@@ -93,11 +94,15 @@ void void_cpu_init(struct recomp_cpu *c);
 extern VOID_HIDDEN struct recomp_cpu void_cpu_global;
 #define void_cpu() (&void_cpu_global)
 #elif defined(__aarch64__)
-#define VOID_CPU_TLS_SLOT 2
+extern VOID_HIDDEN uint64_t void_cpu_tls_offset;
 static inline __attribute__((always_inline)) struct recomp_cpu *void_cpu(void)
 {
     struct recomp_cpu *p;
-    __asm__("mrs %0, tpidr_el0\n\tldr %0, [%0, #16]" : "=r"(p));
+    uint64_t offset;
+    __asm__("adrp %1, void_cpu_tls_offset\n\t"
+            "ldr %1, [%1, :lo12:void_cpu_tls_offset]\n\t"
+            "mrs %0, tpidr_el0\n\tldr %0, [%0, %1]"
+            : "=&r"(p), "=&r"(offset));
     return p;
 }
 #else

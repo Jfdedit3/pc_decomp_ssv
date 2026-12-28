@@ -500,6 +500,13 @@ COM_METHOD(dev, Reset, 2)
 void d3d_present_frame(d3d_device *d)
 {
     static _Thread_local unsigned depth;
+    static _Thread_local uint64_t gate_work_begin;
+    static int gate_checked, gate_on;
+    if (!gate_checked) {
+        const char *value = getenv("SS_FPS_GATE");
+        gate_on = value && !strcmp(value, "1");
+        gate_checked = 1;
+    }
     int outer = depth++ == 0;
     extern void crashday_adpf_work_end(void), crashday_adpf_work_begin(void);
     if (outer) {
@@ -507,6 +514,11 @@ void d3d_present_frame(d3d_device *d)
         ss_thread_present_role();
         if (ss_ui_publish_present) ss_ui_publish_present();
         crashday_adpf_work_end();
+        if (gate_on) {
+            extern void d3d_gl_gate_main_work(uint64_t);
+            uint64_t now = void_perf_now_ns();
+            d3d_gl_gate_main_work(gate_work_begin && now >= gate_work_begin ? now - gate_work_begin : 0);
+        }
     }
     d3d_gl_present(d);
     ++d->frame;
@@ -515,6 +527,7 @@ void d3d_present_frame(d3d_device *d)
         port_fps_present();
         if (recomp_yield_hook) recomp_yield_hook();
         crashday_adpf_work_begin();
+        if (gate_on) gate_work_begin = void_perf_now_ns();
     }
     --depth;
 }

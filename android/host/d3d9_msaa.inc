@@ -171,12 +171,17 @@ static d3d_surface *multisample_resolve(d3d_surface *source, int texture_require
     int scene = source == scene_color || source == scene_depth;
     d3d_surface **slot = scene ? &multisample_scene_resolved[depth != 0] : &multisample_resolved[depth != 0];
     /* Other reads, including present, must not evict a discarded scene's last resolve. */
+    unsigned effect = depth ? EFFECT_RESOLVE_DEPTH : EFFECT_RESOLVE_COLOR;
+    if (effect_disabled & effect) return &effect_neutral[depth != 0];
     if (scene && multisample_discarded[depth != 0] == source && *slot) return *slot;
+    int retried = 0;
+    GLenum error = GL_NO_ERROR;
     if (!*slot || (*slot)->width != source->width || (*slot)->height != source->height || (*slot)->format != source->format) {
         d3d_surface_free_gpu(*slot);
-        *slot = d3d_surface_create_gpu(source->dev, source->width, source->height, source->format,
-            depth ? D3DUSAGE_DEPTHSTENCIL : D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, 0);
-        if (!*slot) void_fatal("Cannot allocate an MSAA resolve surface");
+        *slot = NULL;
+        do { *slot = effect_surface(source->dev, source, &error); }
+        while (effect_retry(error, &retried, effect, "MSAA resolve allocation"));
+        if (!*slot) return &effect_neutral[depth != 0];
     }
     multisample_framebuffers();
     GLenum point = depth ? depth_attachment(source) : GL_COLOR_ATTACHMENT0;
@@ -184,25 +189,34 @@ static d3d_surface *multisample_resolve(d3d_surface *source, int texture_require
     attach(GL_READ_FRAMEBUFFER, point, source);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, multisample_draw_fbo);
     attach(GL_DRAW_FRAMEBUFFER, point, *slot);
+retry_resolve_framebuffer:
     if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
-        glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        error = glGetError();
+        if (error == GL_OUT_OF_MEMORY) {
+            if (effect_retry(error, &retried, effect, "MSAA resolve framebuffer")) goto retry_resolve_framebuffer;
+            goto resolve_done;
+        }
         void_fatal("Incomplete MSAA resolve framebuffer");
+    }
     glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
-    glBlitFramebuffer(0, 0, (GLint)source->width, (GLint)source->height, 0, 0, (GLint)source->width, (GLint)source->height,
-        depth ? GL_DEPTH_BUFFER_BIT : GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    GLenum error = glGetError();
-    if (error) void_fatal("MSAA resolve failed: GL error %04X", error);
+    do {
+        glBlitFramebuffer(0, 0, (GLint)source->width, (GLint)source->height, 0, 0, (GLint)source->width, (GLint)source->height,
+            depth ? GL_DEPTH_BUFFER_BIT : GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        error = glGetError();
+    } while (effect_retry(error, &retried, effect, "MSAA resolve"));
     /* Full scene promotion is the last read before the next scene clear. */
-    if (gles_invalidate && promotion_discard && scene) {
+    if (!error && gles_invalidate && promotion_discard && scene) {
         promotion_invalidate(GL_READ_FRAMEBUFFER, !depth, depth ? source : NULL);
         multisample_discarded[depth != 0] = source;
     }
+resolve_done:
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     raster_state_valid = 0;
     if (RDEV) RDEV->fbo_dirty = 1;
-    return *slot;
+    return error ? &effect_neutral[depth != 0] : *slot;
 }
 
 static void attach_read(GLenum point, d3d_surface *source)
@@ -315,7 +329,7 @@ static void promotion_attach(GLenum target, GLenum point, d3d_surface *s)
 
 static int promotion_fused(d3d_device *d)
 {
-    if (!gles_fuse_promo || !promotion_pair(d)) return 0;
+    if ((effect_disabled & EFFECT_PROMOTION) || !gles_fuse_promo || !promotion_pair(d)) return 0;
     /* A partially refreshed pair must reuse its discarded half through the separate path. */
     if (multisample_discarded[0] == scene_color || multisample_discarded[1] == scene_depth) return 0;
     if (!promotion_init()) return 0;
@@ -325,8 +339,11 @@ static int promotion_fused(d3d_device *d)
         if (!*slot || (*slot)->width != source->width || (*slot)->height != source->height ||
             (*slot)->format != source->format) {
             d3d_surface_free_gpu(*slot);
-            *slot = d3d_surface_create_gpu(source->dev, source->width, source->height, source->format,
-                i ? D3DUSAGE_DEPTHSTENCIL : D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, 0);
+            *slot = NULL;
+            GLenum error;
+            int retried = 0;
+            do { *slot = effect_surface(source->dev, source, &error); }
+            while (effect_retry(error, &retried, EFFECT_PROMOTION, "fused resolve allocation"));
             if (!*slot) return 0;
         }
     }
@@ -351,9 +368,13 @@ static int promotion_fused(d3d_device *d)
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
     /* Both resolves use the same nearest/sample selection as the separate path. */
-    glBlitFramebuffer(0, 0, scene_color->width, scene_color->height,
-        0, 0, scene_color->width, scene_color->height, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-    GLenum error = glGetError();
+    int retried = 0;
+    GLenum error;
+    do {
+        glBlitFramebuffer(0, 0, scene_color->width, scene_color->height,
+            0, 0, scene_color->width, scene_color->height, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        error = glGetError();
+    } while (effect_retry(error, &retried, EFFECT_PROMOTION, "fused resolve"));
     if (error) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         d->fbo_dirty = 1;
@@ -385,15 +406,16 @@ static int promotion_fused(d3d_device *d)
         glUniform1i(promotion_images[i], unit);
     }
     glBindVertexArray(multisample_copy_vao);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    error = glGetError();
-    if (error) void_fatal("Fused promotion failed: GL error %04X", error);
+    do {
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        error = glGetError();
+    } while (effect_retry(error, &retried, EFFECT_PROMOTION, "fused promotion"));
     glBindVertexArray(vao);
     /* The next draw restores raster state and its own program; keep the UI FBO. */
     extern void d3d_shader_forget_current(void);
     d3d_shader_forget_current();
     raster_state_valid = 0;
-    return 1;
+    return error == GL_NO_ERROR;
 }
 
 #ifdef D3DUSAGE_RESOLVE_ONLY
@@ -404,6 +426,7 @@ static int msrtt_fallback(d3d_surface *s);
 static void multisample_copy(d3d_surface *source, const uint32_t *sr, d3d_surface *target, const uint32_t *dr, uint32_t filter)
 {
     source = multisample_resolve(source, 1);
+    if (source == &effect_neutral[0] || source == &effect_neutral[1] || (effect_disabled & EFFECT_MSAA_COPY)) return;
     multisample_copy_init();
     multisample_framebuffers();
     int depth = target->fmt->depth;
@@ -418,6 +441,8 @@ static void multisample_copy(d3d_surface *source, const uint32_t *sr, d3d_surfac
     glBindTexture(GL_TEXTURE_2D, source->gl);
     glBindSampler(upload_unit, multisample_copy_samplers[!depth && filter >= 2]);
     int slot = -1;
+    int retried = 0;
+    GLenum error;
     if (RDEV) {
         if (depth) slot = ui_surface(RDEV, RDEV->ds) == target ? 4 : -1;
         else for (int i = 0; i < 4; ++i) if (ui_surface(RDEV, RDEV->rt[i]) == target) slot = i;
@@ -435,10 +460,15 @@ retry_copy_target:
         attach(GL_FRAMEBUFFER, depth ? depth_attachment(target) : GL_COLOR_ATTACHMENT0, target);
     }
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        error = glGetError();
+        if (error == GL_OUT_OF_MEMORY) {
+            if (effect_retry(error, &retried, EFFECT_MSAA_COPY, "MSAA copy framebuffer")) goto retry_copy_target;
+            goto copy_restore;
+        }
 #ifdef D3DUSAGE_RESOLVE_ONLY
         if (target->msrtt) {
             while (glGetError() != GL_NO_ERROR) {}
-            msrtt_fallback(target);
+            if (!msrtt_fallback(target)) goto copy_restore;
             goto retry_copy_target;
         }
 #endif
@@ -461,9 +491,12 @@ retry_copy_target:
     glUniform1i(glGetUniformLocation(multisample_copy_program, "depth"), depth);
     glUniform4f(glGetUniformLocation(multisample_copy_program, "rect"), u0, v0, u1, v1);
     glBindVertexArray(multisample_copy_vao);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    GLenum error = glGetError();
-    if (error) void_fatal("MSAA copy failed: GL error %04X", error);
+    if (effect_disabled & EFFECT_MSAA_COPY) error = GL_OUT_OF_MEMORY;
+    else do {
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        error = glGetError();
+    } while (effect_retry(error, &retried, EFFECT_MSAA_COPY, "MSAA copy"));
+copy_restore:
     glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
     glBindSampler(upload_unit, (GLuint)sampler);
     glActiveTexture((GLenum)active);
@@ -479,14 +512,20 @@ retry_copy_target:
 static int msrtt_fallback(d3d_surface *s)
 {
     if (!s || !s->msrtt) return 0;
+    if (effect_disabled & EFFECT_MSAA_COPY) return 0;
     static int warned;
     if (!warned++) void_log("[gl] MSAA: incomplete/incompatible EXT framebuffer; falling back to core resolve path");
     GLuint old = s->gl, replacement = 0;
     glGenRenderbuffers(1, &replacement);
     glBindRenderbuffer(GL_RENDERBUFFER, replacement);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, (GLsizei)s->multisample,
-        s->fmt->internal, (GLsizei)s->width, (GLsizei)s->height);
-    if (glGetError()) void_fatal("Cannot allocate core MSAA fallback storage");
+    int retried = 0;
+    GLenum error;
+    do {
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, (GLsizei)s->multisample,
+            s->fmt->internal, (GLsizei)s->width, (GLsizei)s->height);
+        error = glGetError();
+    } while (effect_retry(error, &retried, EFFECT_MSAA_COPY, "core MSAA fallback storage"));
+    if (error) { glDeleteRenderbuffers(1, &replacement); return 0; }
     s->msrtt = 0;
     s->gl = replacement;
     d3d_gl_forget_texture(old);

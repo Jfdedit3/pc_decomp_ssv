@@ -21,13 +21,13 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from build_program_pack import read_dump, read_pack, write_pack
+from build_program_pack import packable, read_dump, read_pack, write_pack
 from extract_shader_corpus import fnv, without_debug
 from sm3_census import iter_cxf_blobs
 
 VCVARS = 'C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvars64.bat'
 
-PORT_KEYS = 127 << 24                                         # variants of gles-blur, gles-light, gles-fade, gles-light-early
+PORT_KEYS = (127 << 24) | (1 << 20) | (1 << 21) | (1 << 23)  # picture and lighting variants
 
 
 def unpack_lzss(data, at, size):
@@ -143,12 +143,20 @@ typedef int pthread_mutex_t;
     parts = ['mojoshader', 'mojoshader_common', 'mojoshader_assembler', 'mojoshader_preprocessor', 'mojoshader_lexer', 'mojoshader_effects',
              *('profiles/mojoshader_profile_' + p for p in ('common', 'glsl', 'd3d', 'bytecode'))]
     off = ['/DSUPPORT_PROFILE_' + p + '=0' for p in ('HLSL', 'ARB1', 'ARB1_NV', 'METAL', 'SPIRV', 'GLSPIRV', 'GLSL120')]
-    command = ['cl', '/nologo', '/O2', '/w', '/utf-8', '/MP2', '/D_CRT_SECURE_NO_WARNINGS', '/DMOJOSHADER_EFFECT_SUPPORT',
+    # This PC tool reads GLSL only. Omit unused SPIR-V data from its private copy
+    # to avoid >2 GB compiler memory; production shader data remains untouched.
+    (work / 'cdr_shaderlib.c').write_text((host / 'cdr_shaderlib.c').read_text(encoding='utf-8'), encoding='utf-8')
+    with (host / 'cdr_shader_library.inc').open(encoding='utf-8') as src, (work / 'cdr_shader_library.inc').open('w', encoding='utf-8') as dst:
+        for line in src:
+            if line.startswith('static const uint32_t spv_'):
+                line = line[:line.index('{')] + '{0};\n'
+            dst.write(line)
+    command = ['cl', '/nologo', '/O2', '/w', '/utf-8', '/MP1', '/D_CRT_SECURE_NO_WARNINGS', '/DMOJOSHADER_EFFECT_SUPPORT',
                '/DMOJOSHADER_FLIP_RENDERTARGET', '/DMOJOSHADER_DEPTH_CLIPPING', *off, f'/I{work}', f'/I{host}', f'/I{mojo}',
-               str(HERE / 'packgen.c'), str(host / 'cdr_shader_patch.c'), str(host / 'cdr_shaderlib.c'),
+               str(HERE / 'packgen.c'), str(host / 'cdr_shader_patch.c'), str(work / 'cdr_shaderlib.c'),
                *(str(mojo / (p + '.c')) for p in parts), '/link', f'/OUT:{work / "packgen.exe"}']
     (work / 'build.cmd').write_text(f'@echo off\ncall "{VCVARS}" >nul\n{subprocess.list2cmdline(command)}\n')
-    built = subprocess.run(['cmd', '/c', str(work / 'build.cmd')], cwd=work, capture_output=True, text=True, errors='replace')
+    built = subprocess.run(['cmd', '/c', str(work / 'build.cmd')], cwd=work, capture_output=True, text=True, errors='replace', timeout=240)
     if built.returncode:
         raise SystemExit((built.stdout + built.stderr)[-3000:])
 
@@ -160,13 +168,16 @@ def main():
     parser.add_argument('--dumps', type=Path, nargs='*', default=[])
     parser.add_argument('--pack', type=Path, default=ROOT / 'android/host/program_pack.bin', help='the present pack')
     parser.add_argument('--output', type=Path, default=ROOT / 'android/host/program_pack.bin')
+    parser.add_argument('--reuse-packgen', action='store_true', help='reuse a packgen already built from these exact sources')
     a = parser.parse_args()
     work = a.work.resolve()
     state = lambda r: (r['vs_key'], r['ps_key'], r['mask'], r['alpha'], r['srgb'])
     seen, port = {}, []
     if a.pack.is_file():
-        seen = {state(r): r for r in read_pack(a.pack) if r['group'] == 0}
+        seen = {state(r): r for r in read_pack(a.pack) if r['group'] == 0 and packable(r)}
     for r in (r for d in a.dumps for _, _, r in sorted((read_dump(f) for f in d.glob('*.txt')), key=lambda x: x[:2])):
+        if not packable(r):
+            continue
         if not r['srgb'] & PORT_KEYS:
             seen[state(r)] = r
         else:
@@ -184,6 +195,13 @@ def main():
             seen.setdefault(state(r), r)
     wanted = [s for s in seen if known(s)]
     wanted += sorted(set(predict(pairs, code, seen.values())) - set(seen))
+    base_wanted = list(wanted)
+    for v, p, m, al, x in base_wanted:
+        count = 8 if p == 0x4f145fe7b381179f else 2 if p == 0xbbd2f62f47c9b06e else 1
+        for variant in range(1, count):
+            flags = ((variant & 1) << 20) | ((variant & 2) << 20) | ((variant & 4) << 21)
+            wanted.append((v, p, m, al, x | flags))
+    wanted = list(dict.fromkeys(wanted))
     print(len(pairs), 'shader pairs in the game data;', len(seen), 'programs seen,', len(seen) - sum(map(known, seen)),
           'of them not from the game data (text kept as it is);', len(wanted), 'to generate')
     out = work / 'texts'
@@ -193,7 +211,8 @@ def main():
     for s in {x for w in wanted for x in (('vs', w[0]), ('ps', w[1]))}:
         (work / f'{s[0]}_{s[1]:016x}.bin').write_bytes(code[s])
     (work / 'list.txt').write_text(''.join(f'vs_{v:016x}.bin ps_{p:016x}.bin {m:x} {al} {x:x}\n' for v, p, m, al, x in wanted), newline='\n')
-    build_packgen(work, ROOT / 'android/host')
+    if not a.reuse_packgen:
+        build_packgen(work, ROOT / 'android/host')
     subprocess.run([str(work / 'packgen.exe'), 'list.txt', 'texts'], cwd=work, check=True)
     made = {state(r): r for r in (read_dump(f)[2] for f in out.glob('*.txt'))}
     print(len(set(wanted) - set(made)), 'could not be generated')

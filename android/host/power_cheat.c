@@ -1,4 +1,5 @@
 #include "host.h"
+#include "ss_online.h"
 #include <stdatomic.h>
 #include <math.h>
 #include <string.h>
@@ -37,7 +38,8 @@ static int read_field(uint32_t base, uint32_t offset, uint32_t *value)
  * Address/line evidence: .relay-scratch/g16/pc2/report.md. */
 void port_power_cheat_present(void)
 {
-    if (!atomic_load_explicit(&power_cheat_enabled, memory_order_relaxed)) return;
+    extern int ss_port_cheats_lan(void);
+    if (ss_port_cheats_lan() || !atomic_load_explicit(&power_cheat_enabled, memory_order_relaxed)) return;
 
     uint32_t session=0, world=0, world_session=0, locals=0, index=0, logic=0, count=0, array=0;
     uint32_t car=0, slot=0, component=0, component_vtable=0, vtable=0, power=0, hud_power=0, bits=0;

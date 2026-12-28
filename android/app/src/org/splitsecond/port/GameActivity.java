@@ -44,7 +44,21 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     static native float nativeGameFpsLimit();
     static native void nativePause(boolean paused);
     static native void nativeBackground();
+    static native void nativeClose(boolean immediate);
+    void refreshOnlineOptions() { if (pages != null) pages.push(); }
+    static native int nativeOnlineNotice();
+    static native void nativeOnline(boolean enabled, String server, String name, String relay, String privateDir);
+    static native void nativeSlowMotion60(boolean enabled);
+    static native void nativeCheats(boolean power, int speed, boolean rivals, boolean unlock);
+
+    void applyCheats() {
+        nativeCheats("1".equals(org.splitsecond.port.launcher.PortOptions.value(this, "power_cheat")),
+            Integer.parseInt(org.splitsecond.port.launcher.PortOptions.value(this, "game_speed")),
+            "1".equals(org.splitsecond.port.launcher.PortOptions.value(this, "ai_full_power_bar")),
+            "1".equals(org.splitsecond.port.launcher.PortOptions.value(this, "unlock_all_content")));
+    }
     static native boolean nativeSession();
+    private static native boolean nativeLan();
     static native void nativeKey(int vk, boolean down);
     static native void nativeText(String text);
     static native void nativeDelete();
@@ -94,6 +108,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      *  icons: count, then for each of the game's own icons levels, centre x and y, half width and height (0..1). */
     static native int nativeRaceState(float[] icons);
     static native void nativeFieldOfView(int percent);
+    static native void nativePictureOption(int index, int value);
+    static final String[] PICTURE_KEYS = { "motion_blur", "vignette", "screen_gradient", "lens_flare", "explosion_shake", "deband", "anisotropy", "aa", "sharpen", "shadow_softness", "shadow_distance", "opponent_cars" };
+    void applyPictureOption(String key) {
+        for (int i = 0; i < PICTURE_KEYS.length; ++i) if (PICTURE_KEYS[i].equals(key))
+            nativePictureOption(i, Integer.parseInt(org.splitsecond.port.launcher.PortOptions.value(this, key)));
+    }
+    private void pictureEnvironment() {
+        for (String key : PICTURE_KEYS) try {
+            android.system.Os.setenv("SS_BOA_" + key.toUpperCase(Locale.ROOT), ("deband".equals(key) ? "1" : org.splitsecond.port.launcher.PortOptions.value(this, key)), true);
+        } catch (android.system.ErrnoException e) { throw new IllegalStateException(e); }
+    }
     static native void nativeRenderScale(int percent);
     static native boolean nativeRaceCountdown();
     static native void nativeTouchHud(boolean active);
@@ -135,8 +160,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private int nextFpsLimit = DEFAULT_FPS;
     private boolean qaPreferences;
     private FpsOverlay fpsOverlay;
-    private android.net.wifi.WifiManager.MulticastLock lanLock;
-    private android.net.wifi.WifiManager.WifiLock lanWifiLock;
+    private static android.content.Context lanContext;
+    private static android.net.wifi.WifiManager.MulticastLock lanLock;
+    private static android.net.wifi.WifiManager.WifiLock lanWifiLock;
     private boolean surfaceReady, started, launcherVisible, gameReady, activityResumed;
     private int mouseButtons;
     private boolean hardwareInput, profileClick;
@@ -169,6 +195,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             @Override public void onInputDeviceRemoved(int id) {
                 if (splitScreen) android.util.Log.i("SplitSecond", "[split] input device " + id + " gone, first pad " + firstId + ", second " + secondId);
                 // In the split screen only what that device gave is let go: the other player drives on.
+                if (!splitScreen && id == gamepad.deviceId()) gamepad.gone();
                 if (!splitScreen || id == keyboardId) cancelInput();
                 if (splitScreen && (id == firstId || id == gamepad.deviceId())) gamepad.gone();
                 if (splitScreen && id == secondId) secondPad.gone();
@@ -296,6 +323,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     float pointerX(float x) { return x / Math.max(1, getWidth()); }
     float pointerY(float y) { return y / Math.max(1, getHeight()); }
 
+    private void cancelWindowInput() {
+        // A completed tap or a swipe can still be queued after the pointer is gone.
+        if (touchMenu != null) nativeUiTouch(6, 0, 0, 0); // EV_WINDOW_LOST
+        cancelInput();
+    }
+
     private void cancelInput() {
         if (drivingControls != null) drivingControls.release();
         if (touchMenu != null) touchMenu.cancelGesture();
@@ -354,7 +387,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             immersive();
             if (root != null) root.requestApplyInsets();
         } else {
-            cancelInput();
+            cancelWindowInput();
         }
     }
 
@@ -526,6 +559,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (graphicsQuality < -1 || graphicsQuality > 3) graphicsQuality = DEFAULT_GRAPHICS_QUALITY;
         try { android.system.Os.setenv("SS_GRAPHICS_QUALITY", graphicsQuality < 0 ? "default" : Integer.toString(graphicsQuality), true); }
         catch (android.system.ErrnoException e) { throw new IllegalStateException(e); }
+        pictureEnvironment();
         uiScale = getIntent().getIntExtra("uiScale", preferences.getInt("uiScale", 100));
         // The Android 11 GALILEO3 Vulkan driver can stall the heavy replay at full resolution.
         int defaultScale = Build.VERSION.SDK_INT == 30 && "ONYX".equalsIgnoreCase(Build.MANUFACTURER)
@@ -554,6 +588,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         nativeUpscaler(upscaler); nativeAspectCorrection(aspectCorrection); nativeInstantSteering(instantSteering);
         applyFieldOfView();
         nativeRenderScale(percent("render_scale"));
+        nativeSlowMotion60("1".equals(org.splitsecond.port.launcher.PortOptions.value(this, "slow_motion_60")));
         steeringSensitivity = preferences.getInt("steeringSensitivity", 10);
         fpsQaOverride = qaProfile != null && getIntent().hasExtra("fpsLimit");
         parallelThreads = qaPreferences ? preferences.getBoolean("parallelThreads", true) : !"0".equals(launch.option("parallel_threads"));
@@ -1193,6 +1228,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return;
         }
         File userdata = ProfileStorage.profile(this);
+        String folderProblem = GameFolders.problem(game, userdata, getFilesDir().getParentFile(), launch.folder("quarry"),
+            launch.mounted("game"), launch.mounted("quarry"));
+        if (folderProblem != null) { refuse(folderProblem); return; }
         try {
             ProfileStorage.migrate(this);
         } catch (Exception e) {
@@ -1216,14 +1254,20 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // TODO(P6) rebind: retained Crashday native action mapping.
         nativeHudEnabled(fpsOverlay != null);
         // TODO(P6) rebind: retained Crashday native action mapping.
+        nativeOnline("1".equals(org.splitsecond.port.launcher.PortOptions.value(this, "online")),
+            org.splitsecond.port.launcher.PortOptions.value(this, "online_server"),
+            org.splitsecond.port.launcher.PortOptions.value(this, "online_name"),
+            org.splitsecond.port.launcher.PortOptions.value(this, "online_relay"), getFilesDir().getAbsolutePath());
         int error = nativeStart(game.getAbsolutePath(), images.getAbsolutePath(), userdata.getAbsolutePath(), getAssets(), crashTest, renderScale);
         if (error != 0) { refuse("Ошибка запуска: " + error); return; }
+        applyCheats();
         if (fpsOverlay != null) {
             root.addView(fpsOverlay, 1, new FrameLayout.LayoutParams(-1, -1));
             fpsOverlay.start();
         }
         workshopPrepared = true;
         started = true;
+        SessionService.watch(this, language);
         status.setText("Загрузка SplitSecond…");
         handler.post(progress);
     }
@@ -1296,12 +1340,23 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
-    @Override public void onResume() {
-        super.onResume();
-        if (fpsOverlay != null) fpsOverlay.start();
+    private static synchronized void setLanContext(android.content.Context context) {
+        lanContext = context;
+        updateLanLocks();
+    }
+
+    // Socket callbacks run on guest threads. Recheck the latest count under
+    // the same monitor as resume/pause so a late callback cannot undo pause.
+    private static synchronized void updateLanLocks() {
+        boolean wanted = lanContext != null && nativeLan();
+        if (!wanted) {
+            if (lanLock != null && lanLock.isHeld()) lanLock.release();
+            if (lanWifiLock != null && lanWifiLock.isHeld()) lanWifiLock.release();
+            return;
+        }
         try {
-            if (lanLock == null) {
-                android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (lanLock == null || lanWifiLock == null) {
+                android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager) lanContext.getSystemService(WIFI_SERVICE);
                 if (wifi != null) {
                     lanLock = wifi.createMulticastLock("SplitSecond LAN discovery");
                     lanLock.setReferenceCounted(false);
@@ -1312,8 +1367,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (lanLock != null && !lanLock.isHeld()) lanLock.acquire();
             if (lanWifiLock != null && !lanWifiLock.isHeld()) lanWifiLock.acquire();
         } catch (RuntimeException e) { android.util.Log.w("SplitSecond", "LAN discovery lock unavailable", e); }
+    }
+
+    @Override public void onResume() {
+        super.onResume();
+        if (fpsOverlay != null) fpsOverlay.start();
         activityResumed = true;
-        SessionService.stop(this);
+        setLanContext(getApplicationContext());
+        if (started) SessionService.watch(this, language);
         // TODO(P6) rebind: retained Crashday native action mapping.
         nativeRumble(true);
         vibration.refreshController(gamepad.deviceId());
@@ -1359,11 +1420,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         handler.removeCallbacks(vibrationPoll);
         // TODO(P6) rebind: retained Crashday native action mapping.
         vibration.stop(); nativeRumble(true);
-        if (lanLock != null && lanLock.isHeld()) lanLock.release();
-        if (lanWifiLock != null && lanWifiLock.isHeld()) lanWifiLock.release();
+        setLanContext(null);
         android.util.Log.i("SplitSecondLifecycle", "onPause started=" + started);
         closeTextEditor();
-        cancelInput();
+        cancelWindowInput();
         // TODO(P6) rebind: retained Crashday native action mapping.
         nativeDriving(false);
         // TODO(P6) rebind: retained Crashday native action mapping.
@@ -1375,11 +1435,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onDestroy() {
         handler.removeCallbacks(vibrationPoll);
         if (vibration != null) vibration.stop();
-        cancelInput();
+        cancelWindowInput();
         ((android.hardware.input.InputManager) getSystemService(INPUT_SERVICE)).unregisterInputDeviceListener(deviceListener);
         drivingControls.setEnabled(false);
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null)
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) backCallback);
+        if (started && isFinishing() && !isChangingConfigurations()) SessionService.closeTask(this);
         super.onDestroy();
     }
 
@@ -1432,7 +1493,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         if (nameDialog != null || inputDialog != null) return super.dispatchTouchEvent(event);
-        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) && event.getActionMasked() == MotionEvent.ACTION_DOWN) drivingControls.setPadInUse(false);
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            nativeController(0x10000000, 0, 0, 0, 0, 0, 0);
+            drivingControls.setPadInUse(false);
+        }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             hardwareInput();
             if (touchEditor) return drivingControls.handleMotion(event);
@@ -1478,12 +1542,18 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         syncMenu();
     }
 
+    private void padInUse(int id) {
+        int state = splitPads();
+        boolean firstOwnsTouchPlayer = (state & (DrivingControls.RACE_TWO_PADS | DrivingControls.RACE_PAD_LATE)) == DrivingControls.RACE_TWO_PADS;
+        if (!splitScreen || id == (firstOwnsTouchPlayer ? firstId : secondId)) drivingControls.setPadInUse(true);
+    }
+
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
         if (nameDialog != null || inputDialog != null) return super.dispatchGenericMotionEvent(event);
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
             if (touchEditor) return true;
             GamepadInput pad = pad(event.getDeviceId(), false);
-            if (GamepadInput.moved(event)) drivingControls.setPadInUse(true);
+            if (pad != null && GamepadInput.moved(event)) padInUse(event.getDeviceId());
             return pad == null || pad.motion(event) || super.dispatchGenericMotionEvent(event);
         }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
@@ -1524,7 +1594,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         if (GamepadInput.isController(event)) {
             if (touchEditor) return true;
-            if (event.getAction() == KeyEvent.ACTION_DOWN && GamepadInput.button(event.getKeyCode()) != 0) drivingControls.setPadInUse(true);
+            if (event.getAction() == KeyEvent.ACTION_DOWN && !event.isCanceled() && event.getRepeatCount() == 0 &&
+                (GamepadInput.button(event.getKeyCode()) != 0 || event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_L2 ||
+                 event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_R2)) padInUse(event.getDeviceId());
+            if (GamepadInput.button(event.getKeyCode()) == 0x0010 && event.getAction() == KeyEvent.ACTION_DOWN &&
+                !event.isCanceled() && event.getRepeatCount() == 0) {
+                GamepadInput activePad = pad(event.getDeviceId(), true);
+                if (activePad != null) activePad.promptSource();
+            }
             if (GamepadInput.button(event.getKeyCode()) == 0x0010 && driveStart(event)) return true;
             GamepadInput pad = pad(event.getDeviceId(), event.getAction() == KeyEvent.ACTION_DOWN && KeyEvent.isGamepadButton(event.getKeyCode()));
             if (pad == null ? GamepadInput.button(event.getKeyCode()) != 0 : pad.key(event)) {
@@ -1540,6 +1617,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         int vk = virtualKey(event.getKeyCode());
         if (vk == 0) return super.dispatchKeyEvent(event);
+        if (event.getAction() == KeyEvent.ACTION_DOWN && !event.isCanceled()) {
+            nativeController(0x10000001, 0, 0, 0, 0, 0, 0);
+            drivingControls.setPadInUse(false);
+        }
         hardwareInput();
         if (vk == 27) {
             if (event.getAction() == KeyEvent.ACTION_UP) back();

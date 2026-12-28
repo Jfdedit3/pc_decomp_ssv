@@ -118,6 +118,7 @@ typedef struct {
 typedef struct {
     d3d_surface s;
     int has_gl;                           /* game: a standalone GL texture was asked for */
+    GLenum allocation_error;              /* render: existing allocation error check */
 } d3d_surface_rt;
 typedef struct {
     d3d_buffer b;

@@ -17,10 +17,10 @@ static jobject asset_java_manager;
 
 static const char *asset_name(const char *path)
 {
-    static const char game[] = "/sdcard/SplitSecond/game";
+    const char *game = void_root_dir();
     static const char images[] = "/apk/SplitSecond/images";
     if (!path) return NULL;
-    const char *prefix = !strncmp(path, game, sizeof game - 1) ? game :
+    const char *prefix = game && *game && !strncmp(path, game, strlen(game)) ? game :
         !strncmp(path, images, sizeof images - 1) ? images : NULL;
     if (!prefix) return NULL;
     const char *name = path + strlen(prefix);
@@ -32,10 +32,10 @@ static const char *asset_name(const char *path)
 
 static int asset_path(const char *path, char *out, size_t cap)
 {
-    static const char game[] = "/sdcard/SplitSecond/game";
+    const char *game = void_root_dir();
     const char *name = asset_name(path);
     if (!name) return 0;
-    int n = snprintf(out, cap, "%s%s%s", !strncmp(path, game, sizeof game - 1) ? "game" : "images", *name ? "/" : "", name);
+    int n = snprintf(out, cap, "%s%s%s", game && *game && !strncmp(path, game, strlen(game)) ? "game" : "images", *name ? "/" : "", name);
     return n >= 0 && n < (int)cap;
 }
 
@@ -75,21 +75,31 @@ int void_android_asset_open(const char *path, int64_t *offset, int64_t *size)
     return fd;
 }
 
+/* The whole asset, compressed in the APK (the program images) or stored. */
 uint8_t *void_android_asset_read(const char *path, size_t *size)
 {
-    int64_t offset, length;
-    int fd = void_android_asset_open(path, &offset, &length);
-    if (fd < 0 || length < 0 || length > SIZE_MAX) { if (fd >= 0) close(fd); return NULL; }
-    uint8_t *data = malloc((size_t)length);
-    size_t done = 0;
-    while (data && done < (size_t)length) {
-        ssize_t got = pread(fd, data + done, (size_t)length - done, (off_t)(offset + done));
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) break;
-        done += (size_t)got;
+    char name[1024];
+    if (!asset_manager || !asset_path(path, name, sizeof name)) {
+        VLOG("[assets] no native manager or path mapping: %s", path ? path : "(null)");
+        return NULL;
     }
-    close(fd);
-    if (!data || done != (size_t)length) { free(data); return NULL; }
+    AAsset *asset = AAssetManager_open(asset_manager, name, AASSET_MODE_STREAMING);
+    if (!asset) {
+        VLOG("[assets] AAssetManager_open failed: %s", name);
+        errno = ENOENT;
+        return NULL;
+    }
+    int64_t length = AAsset_getLength64(asset), done = 0;
+    uint8_t *data = length >= 0 && (uint64_t)length < SIZE_MAX ? malloc((size_t)length + 1) : NULL;
+    while (data && done < length) {
+        int64_t want = length - done;
+        int got = AAsset_read(asset, data + done, (size_t)(want < (1 << 20) ? want : (1 << 20)));
+        if (got <= 0) break;
+        done += got;
+    }
+    AAsset_close(asset);
+    if (!data || done != length) { free(data); errno = EIO; return NULL; }
+    data[length] = 0;
     *size = (size_t)length;
     return data;
 }

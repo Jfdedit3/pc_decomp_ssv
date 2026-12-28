@@ -12,6 +12,7 @@
  * vertex shader is compiled per BGRA-input mask. */
 #define _GNU_SOURCE                    /* cpu_set_t, gettid */
 #include "d3d9_internal.h"
+#include "ss_boa.h"
 #include "d3d9_thread.inc"
 #include "cdr_renderer.h"
 #include "d3d9_glcensus.inc"
@@ -143,6 +144,8 @@ uint32_t d3d_wrap_shader(d3d_shader *s)
 /* ------------------------------------------------------------- programs */
 typedef struct { int type, index, count; } umap_t;
 
+#include "d3d9_linkfail.inc"
+
 typedef struct program {
     /* What every draw reads comes first and close together; the constant maps (6 KB) are at the end. */
     struct program *next;
@@ -152,6 +155,7 @@ typedef struct program {
     int alpha_mode;
     uint32_t srgb_key;
     GLuint gl;
+    link_failure *failure;
     uint32_t lod_mask;            /* samplers with a lod_skip uniform */
     uint32_t uploaded_generation;
     int drawn;
@@ -160,7 +164,7 @@ typedef struct program {
     int vs_map_count, ps_map_count;
     int vs_f_count, vs_i_count, vs_b_count, ps_f_count, ps_i_count, ps_b_count;
     GLint loc_vs_f, loc_vs_i, loc_vs_b, loc_ps_f, loc_ps_i, loc_ps_b;
-    GLint loc_flip, loc_half, loc_alpha_func, loc_alpha_ref, loc_roll, loc_vpos;
+    GLint loc_flip, loc_half, loc_alpha_func, loc_alpha_ref, loc_roll, loc_vpos, loc_boa_strength;
     float last_half[2];
     uint32_t roll_bits;           /* horizon angle bits uploaded to portRoll; 0xFFFFFFFF: none yet */
     int last_alpha_func;
@@ -247,6 +251,7 @@ void d3d_shader_reset(void)
     current_program = NULL;
     mask_valid = 0;
     pack_programs_dropped();
+    link_failure_reset();
     ++d3d_constant_generation;
 }
 
@@ -314,6 +319,7 @@ static GLuint compile(GLenum type, const char *source)
     ++cache_compiles;
     uint64_t start = void_perf_now_ns();
     GLuint sh = glCreateShader(type);
+    if (!sh) return 0;
     char *adjusted = lod_source(source);
     d3d_gl_shader_source(sh, adjusted ? adjusted : source);
     free(adjusted);
@@ -324,10 +330,10 @@ static GLuint compile(GLenum type, const char *source)
     d3d_rt_wait_end();
     void_perf_add(VOID_PERF_SHADER_COMPILE, void_perf_now_ns() - start, 0);
     if (!ok) {
-        char log[2048];
+        char log[2048] = "";
         glGetShaderInfoLog(sh, sizeof log, NULL, log);
         void_log("[d3d9] GLSL compile failed: %s", log);
-        void_log("[d3d9] source:\n%s", source);
+        /* The complete final sources are logged once by link_program. */
         glDeleteShader(sh);
         return 0;
     }
@@ -488,6 +494,7 @@ static int program_texts(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mask, int
     if (ps && srgb_key) {
         char *variant = d3d_gl_srgb_source(ps_fixed ? ps_fixed : ps->source, srgb_key);
         free(ps_fixed);
+        if (!variant) { free(vs_text); return 0; }
         ps_fixed = variant;
     }
     *vs_out = vs_text;
@@ -714,6 +721,7 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
 {
     uint64_t began = void_perf_now_ns();
     program_t *p = (program_t *)calloc(1, sizeof *p);
+    if (!p) void_fatal("program allocation failed");
     p->vs = vs; p->ps = ps; p->bgra_mask = bgra_mask; p->ff_id = ff_id; p->alpha_mode = alpha_mode;
     p->srgb_key = srgb_key;
     if (vs && vs->lib) {
@@ -733,7 +741,16 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
         d3d_ff_attributes(&p->attr_count, p->attr_usage, p->attr_index);   /* fixed layout locations */
     }
     char *ps_fixed = NULL, *vs_text = NULL, *ff_text = NULL;
-    if (!program_texts(vs, ps, bgra_mask, alpha_mode, srgb_key, &vs_text, &ps_fixed)) { destroy_program(p); return NULL; }
+    if (!program_texts(vs, ps, bgra_mask, alpha_mode, srgb_key, &vs_text, &ps_fixed)) {
+        uint64_t text_key[2] = {(uint64_t)(uintptr_t)vs ^ ((uint64_t)bgra_mask << 32),
+            (uint64_t)(uintptr_t)ps ^ ((uint64_t)srgb_key << 32) ^ ff_id ^ (unsigned)alpha_mode};
+        p->failure = link_failure_get(text_key);
+        if (link_cached_only) { destroy_program(p); return NULL; }
+        p->failure->failed = 1;
+        d3d_retry_failed(&p->failure->retry);
+        void_log("[d3d9] program text unavailable; draw skipped during cooldown");
+        return p;
+    }
     if (!vs || !ps) {
         GLint length = 0;
         glGetShaderiv(ff_gl, GL_SHADER_SOURCE_LENGTH, &length);
@@ -742,7 +759,15 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
     const char *vs_final = vs ? (vs_text ? vs_text : vs->source) : ff_text;
     const char *ps_final = ps ? (ps_fixed ? ps_fixed : ps->source) : ff_text;
     uint64_t key[2] = {0, 0};
-    int cached = 0;
+    int cached = 0, oom = 0;
+    GLenum before = GL_NO_ERROR, after = GL_NO_ERROR;
+    (void)binary_usable();
+    program_key(vs_final, ps_final, p, key);
+    if (!link_cached_only) {
+        p->failure = link_failure_get(key);
+        before = link_errors("before cache/compile");
+        oom = before == GL_OUT_OF_MEMORY;
+    }
     if (binary_usable() && vs_final && ps_final) {
         program_key(vs_final, ps_final, p, key);
         if ((p->gl = binary_load(key))) cached = 1;
@@ -755,8 +780,12 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
         destroy_program(p);
         return NULL;
     }
-    uint64_t looked = void_perf_now_ns(), linked = 0, stored = 0;
+    GLenum binary_error = link_cached_only ? GL_NO_ERROR : link_errors("after binary load");
+    oom |= binary_error == GL_OUT_OF_MEMORY;
+    uint64_t looked = void_perf_now_ns(), compile_done = looked, linked = 0, stored = 0;
     if (!cached) {
+        if (!link_failure_retry(p->failure)) goto blocked;
+        if (p->failure) ++p->failure->attempts;
         if (vs_text) {
             p->vs_gl = compile(GL_VERTEX_SHADER, vs_text);
             p->owns_vs = 1;
@@ -771,11 +800,14 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
             p->ps_gl = ps ? ps->gl_plain : ff_gl;
         }
     }
-    free(vs_text); free(ps_fixed); free(ff_text);
-    if (!cached && (!p->vs_gl || !p->ps_gl)) { destroy_program(p); return NULL; }
+    compile_done = void_perf_now_ns();
+    GLenum compile_error = cached ? GL_NO_ERROR : link_errors("after stages/before link");
+    oom |= compile_error == GL_OUT_OF_MEMORY;
+    if (!cached && (!p->vs_gl || !p->ps_gl)) goto failed;
     if (!cached) {
         uint64_t start = void_perf_now_ns();
         p->gl = glCreateProgram();
+        if (!p->gl) goto failed;
         glAttachShader(p->gl, p->vs_gl);
         glAttachShader(p->gl, p->ps_gl);
         if (vs) {
@@ -791,14 +823,9 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
         d3d_rt_wait_end();
         linked = void_perf_now_ns();
         void_perf_add(VOID_PERF_PROGRAM_LINK, linked - start, 0);
-        if (!ok) {
-            char log[2048];
-            glGetProgramInfoLog(p->gl, sizeof log, NULL, log);
-            void_log("[d3d9] program link failed: %s", log);
-            void_log("[d3d9] vs:\n%s\nps:\n%s", vs ? vs->source : "(fixed function)", ps ? ps->source : "(fixed function)");
-            destroy_program(p);
-            return NULL;
-        }
+        after = link_errors("after link");
+        oom |= after == GL_OUT_OF_MEMORY;
+        if (!ok) goto failed;
         if (binary_state > 0 && (key[0] | key[1])) binary_store(p->gl, key);
         stored = void_perf_now_ns();
         void_perf_add(VOID_PERF_PROGRAM_STORE, stored - linked, 0);
@@ -807,6 +834,10 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
             (stored - linked) / 1e6, (unsigned long long)(vs ? shader_normal_key(vs->bytecode, vs->size) : 0),
             (unsigned long long)(ps ? shader_normal_key(ps->bytecode, ps->size) : 0), bgra_mask, alpha_mode, srgb_key, pack_knows(key));
     }
+    free(vs_text); free(ps_fixed); free(ff_text);
+    if (!p->failure) p->failure = link_failure_get(key);
+    p->failure->failed = p->failure->attempts = 0;
+    d3d_retry_success(&p->failure->retry);
     if (!link_cached_only) {
         void_log("[d3d9] program cache totals hit=%u miss=%u source_compiles=%u", cache_hits, cache_misses, cache_compiles);
         void_log("[gl] srgb variant ps=%016llx enc=%x dec=0x%04x",
@@ -825,6 +856,7 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
     p->loc_alpha_ref = glGetUniformLocation(p->gl, "vpAlphaRef");
     p->loc_roll = glGetUniformLocation(p->gl, "portRoll");
     p->loc_vpos = glGetUniformLocation(p->gl, "vposFlip");
+    p->loc_boa_strength = glGetUniformLocation(p->gl, "boa_strength");
     p->roll_bits = 0xFFFFFFFFu;
     if (p->loc_flip >= 0) glUniform1f(p->loc_flip, -1.0f);
     p->last_alpha_func = -1;
@@ -891,6 +923,63 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
         }
     }
     return p;
+failed:;
+    GLenum tail_error = link_errors("after failed compile/link");
+    if (!after) after = tail_error;
+    oom |= tail_error == GL_OUT_OF_MEMORY;
+    if (!p->failure) { free(vs_text); free(ps_fixed); free(ff_text); destroy_program(p); return NULL; }
+    link_failure *f = p->failure;
+    f->failed = 1; f->oom = oom; f->memory = link_memory;
+    d3d_retry_failed(&f->retry);
+    f->attempts = f->retry.failures;
+    char log[2048] = "", vlog[1024] = "", plog[1024] = "";
+    GLint vok = 0, pok = 0;
+    if (p->gl) glGetProgramInfoLog(p->gl, sizeof log, NULL, log);
+    if (p->vs_gl) { glGetShaderiv(p->vs_gl, GL_COMPILE_STATUS, &vok); glGetShaderInfoLog(p->vs_gl, sizeof vlog, NULL, vlog); }
+    if (p->ps_gl) { glGetShaderiv(p->ps_gl, GL_COMPILE_STATUS, &pok); glGetShaderInfoLog(p->ps_gl, sizeof plog, NULL, plog); }
+    void_log("[d3d9] program failed key=%016llx%016llx vs=%016llx ps=%016llx mask=%x ff=%u alpha=%d srgb=%x frame=%u attempt=%u/%u at_ns=%llu oom=%d before=%04X after=%04X vs_ok=%d ps_ok=%d elapsed=%.3f ms; draw skipped; link=%s; vs_log=%s; ps_log=%s",
+        (unsigned long long)key[0], (unsigned long long)key[1], (unsigned long long)(vs ? vs->code_key : 0),
+        (unsigned long long)(ps ? ps->code_key : 0), bgra_mask, ff_id, alpha_mode, srgb_key,
+        d3d_rt_device() ? d3d_rt_device()->frame : 0, f->attempts, PROGRAM_LINK_ATTEMPTS, (unsigned long long)f->retry.at, oom, before, after, vok, pok,
+        (void_perf_now_ns() - began) / 1e6, log, vlog, plog);
+    /* Every failure, including a compile failure or a driver log, can recover. */
+    uint64_t log_start = void_perf_now_ns();
+    if (!f->shown) {
+        f->shown = 1;
+        GLint vu=0, pu=0, vo=0, pi=0, vt=0, pt=0;
+        glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS,&vu); glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS,&pu);
+        glGetIntegerv(GL_MAX_VERTEX_OUTPUT_COMPONENTS,&vo); glGetIntegerv(GL_MAX_FRAGMENT_INPUT_COMPONENTS,&pi);
+        glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS,&vt); glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&pt);
+        void_log("[d3d9] failed program limits uniforms=%d/%d varying-components=%d/%d samplers=%d/%d",vu,pu,vo,pi,vt,pt);
+        link_source("vs", vs_final); link_source("ps", ps_final);
+    }
+    void_log("[d3d9] program failure costs text=%.3f compile=%.3f link=%.3f source-log=%.3f ms retryable=%d",
+        (looked - began)/1e6, (compile_done - looked)/1e6, linked ? (linked - compile_done)/1e6 : 0.0,
+        (void_perf_now_ns() - log_start)/1e6, 1);
+    if (p->gl) { glDeleteProgram(p->gl); p->gl = 0; }
+    if (p->owns_vs && p->vs_gl) glDeleteShader(p->vs_gl);
+    if (p->owns_ps && p->ps_gl) glDeleteShader(p->ps_gl);
+    p->vs_gl = p->ps_gl = 0; p->owns_vs = p->owns_ps = 0;
+    if (vs && ps && alpha_mode != 9 && f->retry.failures >= PROGRAM_LINK_ATTEMPTS) {
+        const char *renderer = (const char *)glGetString(GL_RENDERER);
+        if (renderer && strstr(renderer, "Mali-T")) {
+            program_t *fallback = link_program(vs, ps, bgra_mask, ff_gl, ff_id, ff_samplers,
+                9, srgb_key | (1u << 22));
+            if (fallback && fallback->gl) {
+                void_log("[d3d9] program recovered with flat general alpha key=%016llx%016llx frame=%u srgb=%x",
+                    (unsigned long long)key[0], (unsigned long long)key[1],
+                    d3d_rt_device() ? d3d_rt_device()->frame : 0, srgb_key);
+                fallback->alpha_mode = alpha_mode; fallback->srgb_key = srgb_key;
+                destroy_program(p); free(vs_text); free(ps_fixed); free(ff_text);
+                return fallback;
+            }
+            if (fallback) destroy_program(fallback);
+        }
+    }
+blocked:
+    free(vs_text); free(ps_fixed); free(ff_text);
+    return p;
+
 }
 
 static void pack(const umap_t *map, int count, const float (*f)[4], const int32_t (*iv)[4], const int32_t *b,
@@ -1047,6 +1136,7 @@ int d3d_shader_bind2(d3d_device *dev, d3d_shader *vs, d3d_shader *ps, int (*bgra
     int *attr_count, const int **attr_usage, const int **attr_index, uint32_t *ps_samplers, uint32_t *vs_samplers,
     const int **ps_types, const int **vs_types)
 {
+    pending_link_failure = NULL;
     if ((vs && !shader_type_ok(vs, 0)) || (ps && !shader_type_ok(ps, 1)) || (!vs && !ps)) return 0;
     if (vs && !vs->same) run_shader_created(&vs);   /* drawn before its record came (d3d_wrap_shader) */
     if (ps && !ps->same) run_shader_created(&ps);
@@ -1088,6 +1178,12 @@ int d3d_shader_bind2(d3d_device *dev, d3d_shader *vs, d3d_shader *ps, int (*bgra
         program_t **slot = program_slot(vs, ps, mask, ff_id, alpha_mode, srgb_key);
         p = *slot;
         while (p && !program_is(p, vs, ps, mask, ff_id, alpha_mode, srgb_key)) p = p->next;
+        if (p && !p->gl) {
+            if (!link_failure_retry(p->failure)) return 0;
+            program_t **remove = slot;
+            while (*remove != p) remove = &(*remove)->next;
+            *remove = p->next; destroy_program(p); p = NULL;
+        }
         if (!p) {
             p = link_program(vs, ps, mask, ff_gl, ff_id, ff_samplers, alpha_mode, srgb_key);
             if (!p) return 0;
@@ -1095,8 +1191,13 @@ int d3d_shader_bind2(d3d_device *dev, d3d_shader *vs, d3d_shader *ps, int (*bgra
             *slot = p;
         }
     }
+    if (!p->gl) {
+        if (p->failure) pending_link_failure = p->failure;
+        return 0;
+    }
     if (current_program != p) glUseProgram(p->gl);
     current_program = p;
+    if (p->loc_boa_strength >= 0) glUniform1f(p->loc_boa_strength, ss_boa_get(BOA_SHARPEN) / 100.0f);
     if (!p->drawn) p->drawn = d3d_program_fresh = 1;
     for (uint32_t left = p->lod_mask; left; left &= left - 1u) {
         unsigned i = (unsigned)__builtin_ctz(left);
@@ -1128,6 +1229,20 @@ int d3d_shader_bind(d3d_device *dev, d3d_shader *vs, d3d_shader *ps, uint32_t *a
 
 void d3d_shader_forget_current(void) { current_program = NULL; mask_valid = 0; }
 
+void d3d_shader_failed_draw(uint32_t primitive, unsigned indexed, unsigned vertices)
+{
+    link_failure *f = pending_link_failure;
+    if (!f || f->draw_shown) return;
+    f->draw_shown = 1;
+    void_log("[d3d9] skipped draw key=%016llx%016llx primitive=%u indexed=%u vertices=%u",
+        (unsigned long long)f->key[0], (unsigned long long)f->key[1], primitive, indexed, vertices);
+}
+
+int d3d_shader_failure_exhausted(void)
+{
+    return pending_link_failure && pending_link_failure->retry.failures >= PROGRAM_LINK_ATTEMPTS;
+}
+
 /* A program of the port itself (d3d9_glpost.inc) through the same cache; 0 = it cannot be made. */
 GLuint d3d_port_program(const char *name, const char *vs, const char *ps)
 {
@@ -1136,8 +1251,13 @@ GLuint d3d_port_program(const char *name, const char *vs, const char *ps)
     GLuint gl = 0;
     GLint ok = 0;
     int cache = binary_usable();
-    if (cache) { program_key(vs, ps, &none, key); gl = binary_load(key); }
-    if (gl) return gl;
+    program_key(vs, ps, &none, key);
+    link_failure *failure = link_failure_get(key);
+    if (!link_failure_retry(failure)) return 0;
+    GLenum before = link_errors("before port program");
+    if (cache) gl = binary_load(key);
+    if (gl) { failure->failed = failure->attempts = 0; d3d_retry_success(&failure->retry); return gl; }
+    ++failure->attempts;
     GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, ps);
     if (v && f) {
         gl = glCreateProgram();
@@ -1154,8 +1274,20 @@ GLuint d3d_port_program(const char *name, const char *vs, const char *ps)
             gl = 0;
         } else if (cache) binary_store(gl, key);
     }
+    GLenum after = link_errors("after port program");
+    failure->failed = !gl;
+    if (!gl) {
+        failure->oom = before == GL_OUT_OF_MEMORY || after == GL_OUT_OF_MEMORY;
+        failure->memory = link_memory;
+        d3d_retry_failed(&failure->retry);
+        failure->attempts = failure->retry.failures;
+        if (!failure->shown) { failure->shown = 1; link_source("port-vs", vs); link_source("port-ps", ps); }
+        void_log("[d3d9] port program %s unavailable attempt=%u/%u at_ns=%llu before=%04X after=%04X; effect skipped",
+            name, failure->attempts, PROGRAM_LINK_ATTEMPTS, (unsigned long long)failure->retry.at, before, after);
+    }
     if (v) glDeleteShader(v);
     if (f) glDeleteShader(f);
+    if (gl) { failure->attempts = 0; d3d_retry_success(&failure->retry); }
     if (gl) void_log("[d3d9] port program %s built in %.1f ms", name, (double)(void_perf_now_ns() - start) / 1e6);
     return gl;
 }

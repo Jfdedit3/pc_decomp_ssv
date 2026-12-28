@@ -12,6 +12,7 @@
 #include "d3d9_internal.h"
 #include "d3d9_glcensus.inc"
 #include <math.h>
+#include "d3d9_retry.h"
 
 uint32_t d3d_gl_srgb_key(d3d_device *d);
 char *d3d_gl_srgb_source(const char *source, uint32_t key);
@@ -42,9 +43,9 @@ typedef struct {
     uint32_t srgb_key;
 } ff_fkey;
 
-typedef struct ff_vs { ff_vkey key; GLuint gl; uint32_t id; struct ff_vs *next; } ff_vs;
-typedef struct ff_fs { ff_fkey key; GLuint gl; uint32_t id; struct ff_fs *next; } ff_fs;
-typedef struct ff_prog { uint32_t vid, fid; GLuint gl; struct ff_prog *next; } ff_prog;
+typedef struct ff_vs { ff_vkey key; GLuint gl; d3d_retry retry; uint32_t id; struct ff_vs *next; } ff_vs;
+typedef struct ff_fs { ff_fkey key; GLuint gl; d3d_retry retry; uint32_t id; struct ff_fs *next; } ff_fs;
+typedef struct ff_prog { uint32_t vid, fid; GLuint gl; d3d_retry retry; struct ff_prog *next; } ff_prog;
 typedef struct ff_locs {
     GLuint program;
     GLint wvp, world_view, vp, half, roll, material, ambient, light_dir, light_diffuse, tex_matrix;
@@ -91,20 +92,29 @@ void d3d_ff_reset(void)
 #define APPEND(buf, n, ...) ((n) += (size_t)snprintf((buf) + (n), sizeof(buf) - (n), __VA_ARGS__))
 
 /* ------------------------------------------------------------ helpers */
+static void ff_errors(void)
+{
+    for (unsigned i = 0; i < 8; ++i) if (!glGetError()) break;
+}
+
 static GLuint compile_ff(GLenum type, const char *src)
 {
+    ff_errors();
     GLuint sh = glCreateShader(type);
+    if (!sh) { ff_errors(); return 0; }
     d3d_gl_shader_source(sh, src);
     glCompileShader(sh);
     GLint ok = 0;
     glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char log[1024];
+        char log[1024] = "";
         glGetShaderInfoLog(sh, sizeof log, NULL, log);
         void_log("[ff] GLSL compile failed: %s\n%s", log, src);
         glDeleteShader(sh);
+        ff_errors();
         return 0;
     }
+    ff_errors();
     return sh;
 }
 
@@ -351,15 +361,23 @@ static GLuint vertex_shader(const ff_vkey *k)
 
 static ff_vs *vertex_half(const ff_vkey *k)
 {
-    for (ff_vs *v = vs_cache; v; v = v->next) if (!memcmp(&v->key, k, sizeof *k)) return v;
+    ff_vs *v = vs_cache;
+    while (v && memcmp(&v->key, k, sizeof *k)) v = v->next;
+    if (v && v->gl) return v;
+    if (v && !d3d_retry_ready(&v->retry)) return NULL;
+    if (v) {
+        v->gl = vertex_shader(k);
+        if (!v->gl) { d3d_retry_failed(&v->retry); return NULL; }
+        d3d_retry_success(&v->retry); return v;
+    }
     GLuint gl = vertex_shader(k);
-    if (!gl) return NULL;
-    ff_vs *v = (ff_vs *)calloc(1, sizeof *v);
+    v = (ff_vs *)calloc(1, sizeof *v);
     v->key = *k;
     v->gl = gl;
     v->id = next_id++;
     v->next = vs_cache;
     vs_cache = v;
+    if (!gl) { d3d_retry_failed(&v->retry); void_log("[ff] vertex half unavailable; cooling down"); return NULL; }
     void_log("[ff] vertex half %u: inputs %X lighting %u lights %u outputs %u", v->id, k->inputs, k->lighting,
         k->lights, k->output_count);
     return v;
@@ -510,15 +528,23 @@ static GLuint pixel_shader(const ff_fkey *k)
 
 static ff_fs *pixel_half(const ff_fkey *k)
 {
-    for (ff_fs *f = fs_cache; f; f = f->next) if (!memcmp(&f->key, k, sizeof *k)) return f;
+    ff_fs *f = fs_cache;
+    while (f && memcmp(&f->key, k, sizeof *k)) f = f->next;
+    if (f && f->gl) return f;
+    if (f && !d3d_retry_ready(&f->retry)) return NULL;
+    if (f) {
+        f->gl = pixel_shader(k);
+        if (!f->gl) { d3d_retry_failed(&f->retry); return NULL; }
+        d3d_retry_success(&f->retry); return f;
+    }
     GLuint gl = pixel_shader(k);
-    if (!gl) return NULL;
-    ff_fs *f = (ff_fs *)calloc(1, sizeof *f);
+    f = (ff_fs *)calloc(1, sizeof *f);
     f->key = *k;
     f->gl = gl;
     f->id = next_id++;
     f->next = fs_cache;
     fs_cache = f;
+    if (!gl) { d3d_retry_failed(&f->retry); void_log("[ff] pixel half unavailable; cooling down"); return NULL; }
     void_log("[ff] pixel half %u: stages %u available %X", f->id, k->stage_count, k->available);
     return f;
 }
@@ -644,26 +670,34 @@ int d3d_ff_bind(d3d_device *d, int *attr_count, int *usage, int *index, uint32_t
     if (!f) return 0;
     ff_prog *p = prog_cache;
     while (p && !(p->vid == v->id && p->fid == f->id)) p = p->next;
-    if (!p) {
+    if (!p || (!p->gl && d3d_retry_ready(&p->retry))) {
+        ff_errors();
         GLuint gl = glCreateProgram();
-        glAttachShader(gl, v->gl);
-        glAttachShader(gl, f->gl);
-        glLinkProgram(gl);
         GLint ok = 0;
-        glGetProgramiv(gl, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            char log[1024];
-            glGetProgramInfoLog(gl, sizeof log, NULL, log);
-            void_log("[ff] link failed: %s", log);
-            glDeleteProgram(gl);
-            return 0;
+        if (gl) {
+            glAttachShader(gl, v->gl);
+            glAttachShader(gl, f->gl);
+            glLinkProgram(gl);
+            glGetProgramiv(gl, GL_LINK_STATUS, &ok);
         }
-        p = (ff_prog *)calloc(1, sizeof *p);
-        p->vid = v->id; p->fid = f->id; p->gl = gl;
-        p->next = prog_cache;
-        prog_cache = p;
+        if (!ok) {
+            char log[1024] = "";
+            if (gl) glGetProgramInfoLog(gl, sizeof log, NULL, log);
+            void_log("[ff] link failed: %s; draw skipped during cooldown", log);
+            glDeleteProgram(gl);
+            gl = 0;
+        }
+        ff_errors();
+        if (!p) {
+            p = (ff_prog *)calloc(1, sizeof *p);
+            p->vid = v->id; p->fid = f->id;
+            p->next = prog_cache; prog_cache = p;
+        }
+        p->gl = gl;
+        if (gl) d3d_retry_success(&p->retry); else d3d_retry_failed(&p->retry);
         void_log("[gl] srgb variant ps=ff enc=%x dec=0x%04x", fk.srgb_key >> 16, fk.srgb_key & 0xffffu);
     }
+    if (!p->gl) return 0;
     d3d_shader_forget_current();
     glUseProgram(p->gl);
     const ff_locs *l = locations(p->gl);

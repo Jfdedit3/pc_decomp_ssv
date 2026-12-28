@@ -9,6 +9,15 @@ public final class PortText {
     private PortText() { }
     private static final String[] LANGUAGES = {"english", "german", "italian", "turkish", "hungarian", "brazilian", "spanish", "polish"};
     private static final String[][] ROWS = {
+        {"Help in corners", "Kurvenhilfe", "Aiuto in curva", "Viraj yardımı", "Kanyarsegéd", "Ajuda nas curvas", "Ayuda en curvas", "Pomoc na zakrętach"},
+        {"Releases the gas (default)", "Nimmt Gas weg (Standard)", "Rilascia l’acceleratore (predefinito)", "Gazı bırakır (varsayılan)", "Elengedi a gázt (alapérték)", "Solta o acelerador (padrão)", "Suelta el acelerador (predeterminado)", "Puszcza gaz (domyślnie)"},
+        {"Also brakes", "Bremst auch", "Frena anche", "Fren de yapar", "Fékez is", "Também freia", "También frena", "Także hamuje"},
+        {"You can change this in Controls.", "Unter Steuerung änderbar.", "Puoi cambiarlo in Comandi.", "Kontroller bölümünden değiştirebilirsin.", "A Vezérlés menüben módosíthatod.", "Você pode mudar isso em Controles.", "Puedes cambiarlo en Controles.", "Możesz to zmienić w Sterowaniu."},
+        {"Off", "Aus", "Spento", "Kapalı", "Ki", "Desligado", "Desactivada", "Wyłączona"},
+        {"Tap while steering: drift", "Beim Lenken tippen: Drift", "Tocca sterzando: derapata", "Direksiyon çevirirken dokun: drift", "Kanyarodás közben koppints: drift", "Toque ao virar: derrapagem", "Toca al girar: derrape", "Stuknij przy skręcie: drift"},
+        {"Tap the touch brake while steering for a short drift pulse.", "Tippe beim Lenken kurz auf die Touch-Bremse für einen Driftimpuls.", "Mentre sterzi, tocca brevemente il freno sullo schermo per un impulso di derapata.", "Direksiyon çevirirken kısa bir drift için dokunmatik frene dokun.", "Rövid driftimpulzushoz kanyarodás közben koppints az érintőfékre.", "Ao virar, toque no freio da tela para um breve impulso de derrapagem.", "Al girar, toca brevemente el freno táctil para un impulso de derrape.", "Podczas skręcania stuknij hamulec dotykowy, aby wywołać krótki impuls driftu."},
+        {"Tilt calibrated.", "Neigung kalibriert.", "Inclinazione calibrata.", "Eğim kalibre edildi.", "Dőlés kalibrálva.", "Inclinação calibrada.", "Inclinación calibrada.", "Przechył skalibrowany."},
+        {"Hold the phone still and calibrate again.", "Handy ruhig halten und erneut kalibrieren.", "Tieni fermo il telefono e ripeti la calibrazione.", "Telefonu sabit tutup yeniden kalibre edin.", "Tartsd mozdulatlanul a telefont, és kalibrálj újra.", "Segure o telefone parado e calibre novamente.", "Mantén el teléfono quieto y calibra de nuevo.", "Trzymaj telefon nieruchomo i skalibruj ponownie."},
         {"LAN session", "LAN-Sitzung", "Sessione LAN", "LAN oturumu", "LAN-játék", "Sessão LAN", "Sesión LAN", "Sesja LAN"},
         {"The LAN session goes on. Tap to return.", "Die LAN-Sitzung läuft weiter. Zum Zurückkehren tippen.", "La sessione LAN continua. Tocca per tornare.", "LAN oturumu sürüyor. Dönmek için dokun.", "A LAN-játék folytatódik. Koppints a visszatéréshez.", "A sessão LAN continua. Toque para voltar.", "La sesión LAN continúa. Toca para volver.", "Sesja LAN trwa. Dotknij, aby wrócić."},
         {"Cannot open mods", "Mods können nicht geöffnet werden", "Impossibile aprire le mod", "Modlar açılamıyor", "A modok nem nyithatók meg", "Não foi possível abrir os mods", "No se pueden abrir los mods", "Nie można otworzyć modów"},
@@ -113,6 +122,19 @@ public final class PortText {
     /** The texts beside the running game, in the languages the game has. */
     private static final String[] GAME_LANGUAGES = {"english", "german", "french", "italian", "spanish", "polish"};
     private static final String[][] GAME_ROWS = {
+        {"Game session", "Spielsitzung", "Session de jeu", "Sessione di gioco", "Sesión de juego", "Sesja gry"},
+        {"The game is running. Tap to return.", "Das Spiel läuft. Zum Zurückkehren tippen.", "Le jeu est en cours. Touchez pour revenir.", "Il gioco è in esecuzione. Tocca per tornare.", "El juego está en marcha. Toca para volver.", "Gra jest uruchomiona. Dotknij, aby wrócić."},
+        {"Select the game folder first.", "Wähle zuerst den Spielordner.", "Sélectionnez d’abord le dossier du jeu.", "Seleziona prima la cartella del gioco.", "Selecciona primero la carpeta del juego.", "Najpierw wybierz folder gry."},
+        {"Choose a game folder separate from the port's user data and app storage.", "Wähle einen Spielordner außerhalb der Benutzer- und App-Daten.", "Choisissez un dossier du jeu en dehors des données utilisateur et de l’application.", "Scegli una cartella del gioco fuori dai dati utente e dell’app.", "Elige una carpeta del juego fuera de los datos de usuario y de la aplicación.", "Wybierz folder gry poza danymi użytkownika i aplikacji."},
+        {"The game and Quarry must use the same folder. Put the add-on in the game copy, then select that folder for both parts.", "Kopiere Quarry in den Spielordner und wähle ihn für beide Teile, oder verbinde das Quarry-Archiv.", "Copiez Quarry dans le dossier du jeu et sélectionnez-le pour les deux parties, ou utilisez l’archive Quarry.", "Copia Quarry nella cartella del gioco e selezionala per entrambe le parti, oppure usa l’archivio Quarry.", "Copia Quarry en la carpeta del juego y selecciónala para ambas partes, o usa el archivo de Quarry.", "Skopiuj Quarry do folderu gry i wybierz go dla obu części lub podłącz archiwum Quarry."},
+        {"Cannot open the selected game folder. Select it again.", "Der Spielordner lässt sich nicht öffnen. Wähle ihn erneut.", "Impossible d’ouvrir le dossier du jeu. Sélectionnez-le à nouveau.", "Impossibile aprire la cartella del gioco. Selezionala di nuovo.", "No se puede abrir la carpeta del juego. Selecciónala de nuevo.", "Nie można otworzyć folderu gry. Wybierz go ponownie."},
+        {"Help in corners", "Kurvenhilfe", "Aide en virage", "Aiuto in curva", "Ayuda en curvas", "Pomoc na zakrętach"},
+        {"Releases the gas (default)", "Nimmt Gas weg (Standard)", "Relâche l’accélérateur (par défaut)", "Rilascia l’acceleratore (predefinito)", "Suelta el acelerador (predeterminado)", "Puszcza gaz (domyślnie)"},
+        {"Also brakes", "Bremst auch", "Freine aussi", "Frena anche", "También frena", "Także hamuje"},
+        {"You can change this in Controls.", "Unter Steuerung änderbar.", "Modifiable dans Commandes.", "Puoi cambiarlo in Comandi.", "Puedes cambiarlo en Controles.", "Możesz to zmienić w Sterowaniu."},
+        {"Off", "Aus", "Désactivée", "Spento", "Desactivada", "Wyłączona"},
+        {"Tilt calibrated.", "Neigung kalibriert.", "Inclinaison calibrée.", "Inclinazione calibrata.", "Inclinación calibrada.", "Przechył skalibrowany."},
+        {"Hold the phone still and calibrate again.", "Handy ruhig halten und erneut kalibrieren.", "Gardez le téléphone immobile et calibrez à nouveau.", "Tieni fermo il telefono e ripeti la calibrazione.", "Mantén el teléfono quieto y calibra de nuevo.", "Trzymaj telefon nieruchomo i skalibruj ponownie."},
         {"BRAKE", "BREMSE", "FREIN", "FRENO", "FRENO", "HAMULEC"},
         {"hold the middle of the screen", "Mitte des Bildschirms halten", "maintenez le milieu de l’écran", "tieni premuto il centro dello schermo", "mantén pulsado el centro de la pantalla", "przytrzymaj środek ekranu"},
         {"touch anywhere", "irgendwo berühren", "touchez n’importe où", "tocca in qualsiasi punto", "toca en cualquier sitio", "dotknij w dowolnym miejscu"},
@@ -175,6 +197,8 @@ public final class PortText {
         {"Pause", "Pause", "Pause", "Pausa", "Pausa", "Pauza"},
         {"Gas", "Gas", "Accélérer", "Acceleratore", "Acelerar", "Gaz"},
         {"Brake and reverse", "Bremsen und rückwärts", "Freiner et reculer", "Freno e retromarcia", "Frenar y marcha atrás", "Hamulec i wsteczny"},
+        {"Tap while steering: drift", "Beim Lenken tippen: Drift", "Toucher en braquant : dérapage", "Tocca sterzando: derapata", "Toca al girar: derrape", "Stuknij przy skręcie: drift"},
+        {"Tap the touch brake while steering for a short drift pulse.", "Tippe beim Lenken kurz auf die Touch-Bremse für einen Driftimpuls.", "En braquant, touchez brièvement le frein tactile pour une impulsion de dérapage.", "Mentre sterzi, tocca brevemente il freno sullo schermo per un impulso di derapata.", "Al girar, toca brevemente el freno táctil para un impulso de derrape.", "Podczas skręcania stuknij hamulec dotykowy, aby wywołać krótki impuls driftu."},
     };
     private static final Map<String, String[]> GAME_WORDS = new HashMap<>();
     static { for (String[] row : GAME_ROWS) GAME_WORDS.put(row[0], row); }

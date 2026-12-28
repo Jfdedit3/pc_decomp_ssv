@@ -101,6 +101,11 @@ static _Atomic int pack_stop;              /* a binary could not be stored: comp
 static int pack_reads;                     /* d3d_gl_srgb_reads, set before the thread starts */
 static int pack_g76;                       /* the GPU that has gles-light-list, -sun and -swap on (light_default), the same */
 
+/* Explicit QA trials leave the renderer-family safety policy unchanged. */
+static int pack_test_workers, pack_test_entry = -1;
+static _Atomic unsigned pack_link_serial, pack_links_active;
+static _Atomic uint32_t pack_link_ring[16][3]; /* entry, thread, active */
+
 static const char *pack_text(uint32_t n) { return pack_texts + pack_text_at[n]; }
 
 /* The final texts of one item; *made is to be freed after use. */
@@ -182,6 +187,7 @@ static uint32_t pack_list(const pack_record *from, uint32_t count)
     while (d3d_gl_port_texts(port, &vs, &ps)) ++port;
     room += port + 3u * count;
     for (uint32_t i = 0; i < count; ++i) room += (pack_depth_key(&from[i]) ? 2u : 1u) * (1u << __builtin_popcount(from[i].srgb_key & 0xffffu)) + 1u;
+    room *= 9u; /* picture variants of every sRGB read combination */
     pack_records = (pack_record *)calloc(room, sizeof *pack_records);
     pack_items = (pack_item *)calloc(room, sizeof *pack_items);
     uint8_t *listed = (uint8_t *)calloc(count, 1);
@@ -189,6 +195,10 @@ static uint32_t pack_list(const pack_record *from, uint32_t count)
     for (; n < port; ++n) pack_items[n].port = (uint8_t)(n + 1u);
     for (uint32_t i = 0; i < count; ++i) {
         const pack_record *r = &from[i];
+        if (r->srgb_key & ((1u << 20) | (1u << 21) | (1u << 23))) {
+            if (pack_reads == SRGB_READS_SHADER) n = pack_add(n, r, r->srgb_key, 0);
+            continue; /* Hardware read combinations are derived from the base records below. */
+        }
         uint32_t reads = r->srgb_key & 0xffffu, high = r->srgb_key & ~0xffffu, left = pack_depth_key(r);
         if (r->ps_key == PACK_LIGHT_PS || r->ps_key == PACK_LIGHT_MENU_PS) {
             n = pack_add(n, r, r->srgb_key | PACK_LIGHT_KEY, pack_reads != SRGB_READS_SHADER);
@@ -219,6 +229,20 @@ static uint32_t pack_list(const pack_record *from, uint32_t count)
             if (j == i) n = pack_add(n, r, high | bits, reads != 0);
             if (j == i && left) n = pack_add(n, r, high | bits | left, reads != 0);
             if (!bits) break;
+        }
+    }
+    uint32_t base_count = n;
+    for (uint32_t i = port; pack_reads != SRGB_READS_SHADER && i < base_count; ++i) {
+        pack_record base = pack_records[i];
+        uint32_t text_key = pack_items[i].text_key;
+        if (base.srgb_key & ((1u << 20) | (1u << 21) | (1u << 23))) continue;
+        if (base.ps_key != UINT64_C(0xbbd2f62f47c9b06e) && base.ps_key != UINT64_C(0x4f145fe7b381179f)) continue;
+        unsigned combinations = base.ps_key == UINT64_C(0x4f145fe7b381179f) ? 8u : 2u;
+        for (unsigned v = 1; v < combinations; ++v) {
+            uint32_t key = base.srgb_key | ((v & 1u) ? 1u << 20 : 0) | ((v & 2u) ? 1u << 21 : 0) | ((v & 4u) ? 1u << 23 : 0);
+            uint32_t at = n;
+            n = pack_add(n, &base, key, 0);
+            pack_items[at].text_key = text_key;
         }
     }
     free(listed);
@@ -344,7 +368,24 @@ static int pack_build(uint32_t at)
         name += n + (end != NULL);
     }
     (glProgramParameteri)(gl, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+    unsigned trace = 0, active = 0;
+    if (pack_test_workers) {
+        trace = atomic_fetch_add(&pack_link_serial, 1) & 15u;
+        active = atomic_fetch_add(&pack_links_active, 1) + 1u;
+        atomic_store(&pack_link_ring[trace][0], at);
+        atomic_store(&pack_link_ring[trace][1], (uint32_t)gettid());
+        atomic_store(&pack_link_ring[trace][2], 1);
+        void_log("[progpack] link entry=%u key=%016llx%016llx vs=%016llx ps=%016llx tid=%d active=%u ring=%u",
+                 at, (unsigned long long)pack_items[at].key[0], (unsigned long long)pack_items[at].key[1],
+                 (unsigned long long)r->vs_key, (unsigned long long)r->ps_key, gettid(), active, trace);
+        void_log_flush();
+    }
     (glLinkProgram)(gl);
+    if (pack_test_workers) {
+        atomic_store(&pack_link_ring[trace][2], 0);
+        atomic_fetch_sub(&pack_links_active, 1);
+        void_log("[progpack] linked entry=%u tid=%d", at, gettid());
+    }
     GLint ok = 0, length = 0;
     (glGetProgramiv)(gl, GL_LINK_STATUS, &ok);
     if (ok) (glGetProgramiv)(gl, GL_PROGRAM_BINARY_LENGTH, &length);
@@ -380,6 +421,7 @@ static uint32_t pack_next(void)
     if (void_audio_pause_state() & 1u) return PACK_LATER;   /* the app is in the background */
     pthread_mutex_lock(&pack_lock);
     for (uint32_t i = 0; i < pack_count; ++i) {
+        if (pack_test_workers && pack_test_entry >= 0 && i != (uint32_t)pack_test_entry) continue;
         if (atomic_load_explicit(&pack_items[i].state, memory_order_relaxed) != PACK_MISSING) continue;
         if (atomic_load_explicit(&pack_items[i].live, memory_order_relaxed)) { pick = i; break; }
         if (pick == PACK_NONE) pick = i;
@@ -399,6 +441,8 @@ static void pack_low_priority(void)
     sched_setaffinity(0, sizeof all, &all);
     setpriority(PRIO_PROCESS, (id_t)gettid(), 10);
 }
+
+#include "d3d9_palette_probe.inc"
 
 static void *pack_worker(void *unused)
 {
@@ -421,7 +465,8 @@ static void *pack_worker(void *unused)
     if (context == EGL_NO_CONTEXT || surface == EGL_NO_SURFACE || !(eglMakeCurrent)(display, surface, surface, context)) {
         void_log("[progpack] no context for the builder: EGL error %04X", (unsigned)(eglGetError)());
     } else {
-        for (uint32_t at; (at = pack_next()) != PACK_NONE;) {
+        palette_precision_probe();
+        for (uint32_t at; !unused && (at = pack_next()) != PACK_NONE;) {
             if (at == PACK_LATER) { usleep(200000); continue; }
             int ok = pack_build(at);
             atomic_store(&pack_items[at].state, ok ? PACK_STORED : PACK_FAILED);
@@ -460,6 +505,7 @@ static void *pack_main(void *unused)
     pack_low_priority();
     uint64_t start = void_perf_now_ns();
     if (!pack_open()) { pack_remove_old_cache(); return NULL; }
+    int probe_cached = palette_probe_cached();
     uint32_t missing = 0;
     for (uint32_t i = 0; i < pack_count; ++i) missing += atomic_load(&pack_items[i].state) == PACK_MISSING;
     static const char *const reads[] = { "", "in the shader", "partly in hardware", "in hardware" };
@@ -474,12 +520,14 @@ static void *pack_main(void *unused)
     if (missing) {
         pthread_t more[PACK_THREADS - 1];
         int made = 0;
-        for (int i = 0; i < PACK_THREADS - 1; ++i) made += !pthread_create(&more[made], NULL, pack_worker, NULL);
+        int workers = pack_test_workers ? pack_test_workers : PACK_THREADS;
+        for (int i = 0; i < workers - 1; ++i) made += !pthread_create(&more[made], NULL, pack_worker, NULL);
         pack_worker(NULL);
         for (int i = 0; i < made; ++i) pthread_join(more[i], NULL);
         void_log("[progpack] %u built, %u failed in %.1f s%s", atomic_load(&pack_built), atomic_load(&pack_failed),
                  (void_perf_now_ns() - start) / 1e9, atomic_load(&pack_stop) ? "; stopped, a binary could not be stored" : "");
     }
+    if (!missing && !probe_cached) pack_worker((void *)1);
     free(pack_raw);
     pack_raw = NULL;
     pack_remove_old_cache();
@@ -517,9 +565,37 @@ static void pack_start(void)
         void_log("[progpack] off: option gles-srgb-legacy");
         run = pack_clean;
     }
+    /* A named QA profile and flag are both required to bypass the fallback. */
+    const char *profile = strrchr(void_data_dir(), '/');
+    snprintf(path, sizeof path, "%s/program-pack-test", void_data_dir());
+    FILE *test = profile && !strncmp(profile + 1, "userdata-", 9) ? fopen(path, "r") : NULL;
+    if (test) {
+        int workers, entry;
+        if (fscanf(test, "%d %d", &workers, &entry) == 2 && workers >= 1 && workers <= PACK_THREADS && entry >= -1) {
+            pack_test_workers = workers;
+            pack_test_entry = entry;
+            char directory[1100];
+            snprintf(directory, sizeof directory, "%s/programs", void_cache_dir());
+            DIR *cache = opendir(directory);
+            unsigned removed = 0;
+            if (cache) {
+                for (struct dirent *e; (e = readdir(cache)) != NULL;)
+                    if (binary_file_name(e->d_name)) removed += !unlinkat(dirfd(cache), e->d_name, 0);
+                closedir(cache);
+            }
+            void_log("[progpack] QA cold compile workers=%d entry=%d removed=%u port program binaries", workers, entry, removed);
+        }
+        fclose(test);
+    }
     const char *gpu = (const char *)glGetString(GL_RENDERER);
+    /* Midgard's compiler can crash linking unused pack permutations in background contexts. */
+    if (run == pack_main && !pack_test_workers && gpu && strstr(gpu, "Mali-T")) {
+        void_log("[progpack] off: Midgard compiler; shaders compile on demand");
+        run = pack_clean;
+    }
     pack_g76 = gpu && strstr(gpu, "Mali-G76");
     pthread_t thread;
+    if (run == pack_main) palette_probe_prepare();
     if (!pthread_create(&thread, NULL, run, NULL)) pthread_detach(thread);
 }
 
@@ -642,12 +718,20 @@ void d3d_progpack_pump(void)
         const pack_record *r = &pack_records[at];
         program_t **slot = program_slot(vs, ps, r->mask, 0, r->alpha_mode, r->srgb_key), *p = *slot;
         while (p && !program_is(p, vs, ps, r->mask, 0, r->alpha_mode, r->srgb_key)) p = p->next;
-        if (p) continue;
+        if (p && p->gl) continue;
+        if (p) {
+            program_t **remove = slot;
+            while (*remove != p) remove = &(*remove)->next;
+            *remove = p->next; destroy_program(p);
+        }
         link_cached_only = 1;
         p = link_program(vs, ps, r->mask, 0, 0, 0, r->alpha_mode, r->srgb_key);
         link_cached_only = 0;
         ++loaded;
-        if (!p) { atomic_store(&item->state, PACK_FAILED); continue; }
+        if (!p || !p->gl) {
+            if (p) destroy_program(p);
+            atomic_store(&item->state, PACK_FAILED); continue;
+        }
         p->next = *slot;
         *slot = p;
         ++pack_loaded;
@@ -662,16 +746,17 @@ void d3d_progpack_pump(void)
 
 /* ------------------------------------------------ collecting records
  * userdata/program-dump: every program the game draws with is written once to
- * /sdcard/SplitSecond/programdump, the input of tools/build_program_pack.py. */
+ * <userdata>/programdump, the input of tools/build_program_pack.py. */
 static void program_dump(const d3d_shader *vs, const d3d_shader *ps, const program_t *p, const char *vs_text, const char *ps_text)
 {
     static unsigned order;
     if (!program_dump_on()) return;
     uint64_t key[2];
     program_key_of(0, vs_text, ps_text, p, key);
-    char path[256];
-    mkdir("/sdcard/SplitSecond/programdump", 0775);
-    snprintf(path, sizeof path, "/sdcard/SplitSecond/programdump/%016llx%016llx.txt", (unsigned long long)key[0], (unsigned long long)key[1]);
+    char path[1200], directory[1100];
+    snprintf(directory, sizeof directory, "%s/programdump", void_data_dir());
+    mkdir(directory, 0775);
+    snprintf(path, sizeof path, "%s/programdump/%016llx%016llx.txt", void_data_dir(), (unsigned long long)key[0], (unsigned long long)key[1]);
     if (!access(path, F_OK)) return;
     FILE *f = fopen(path, "wb");
     if (!f) return;

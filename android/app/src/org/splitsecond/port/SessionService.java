@@ -13,43 +13,47 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 
-/** Holds the process in the foreground state while the game is left with other
- * players in its LAN session. Android 15 and later cut the network of an app
- * about five seconds after it left the screen, and every version moves it to
- * the slow cores; the other phones then drop the player. It ends with the
- * session, when the player comes back, or after ten minutes. */
+/** Keeps the task-removal callback alive for the native game, including offline
+ * play. LAN traffic also continues while its task is in the background. */
 public final class SessionService extends Service {
-    private static final int LOOK_MS = 2000, LIMIT_MS = 600000;
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private long started;
+    private static final java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** A started service receives onTaskRemoved for offline games as well. */
+    static void watch(Context context, String language) {
+        try { context.startForegroundService(new Intent(context, SessionService.class).putExtra("language", language)); }
+        catch (RuntimeException error) { android.util.Log.w("SplitSecondLifecycle", "task watcher refused", error); }
+    }
+
+    static void closeTask(Context context) {
+        if (!closing.compareAndSet(false, true)) return;
+        android.util.Log.i("SplitSecondLifecycle", "task removed: clean close");
+        // The native fallback is scheduled before disk bookkeeping.
+        Handler deadline = new Handler(Looper.getMainLooper());
+        deadline.postDelayed(() -> GameActivity.nativeClose(true), 1500);
+        GameActivity.nativeClose(false);
+        try { org.splitsecond.port.launcher.Launch.closed(context, "splitsecond"); }
+        catch (RuntimeException error) { android.util.Log.w("SplitSecondLifecycle", "exit record", error); }
+    }
 
     static void start(Context context, String language) {
         try { context.startForegroundService(new Intent(context, SessionService.class).putExtra("language", language)); }
         catch (RuntimeException e) { android.util.Log.w("SplitSecondLifecycle", "session service refused: " + e); }
     }
-    static void stop(Context context) { context.stopService(new Intent(context, SessionService.class)); }
-
-    private final Runnable look = new Runnable() {
-        @Override public void run() {
-            if (GameActivity.nativeSession() && android.os.SystemClock.elapsedRealtime() - started < LIMIT_MS)
-                handler.postDelayed(this, LOOK_MS);
-            else stopSelf();
-        }
-    };
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String language = intent != null ? intent.getStringExtra("language") : null;
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("session",
-            PortText.get(language, "LAN session", "Игра по сети"), NotificationManager.IMPORTANCE_LOW));
+            PortText.get(language, "Game session", "Игровой сеанс"), NotificationManager.IMPORTANCE_LOW));
         PendingIntent back = PendingIntent.getActivity(this, 0, new Intent(this, GameActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
         Notification notice = new Notification.Builder(this, "session")
             .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("Split/Second")
-            .setContentText(PortText.get(language, "The LAN session goes on. Tap to return.", "Игра по сети продолжается. Нажмите, чтобы вернуться."))
+            .setContentText(PortText.get(language, "The game is running. Tap to return.", "Игра запущена. Нажмите, чтобы вернуться."))
             .setContentIntent(back).setOngoing(true).build();
         try {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(1, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            if (Build.VERSION.SDK_INT >= 34) startForeground(1, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            else if (Build.VERSION.SDK_INT >= 29) startForeground(1, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
             else startForeground(1, notice);
         } catch (RuntimeException e) {
             android.util.Log.w("SplitSecondLifecycle", "session service refused: " + e);
@@ -57,13 +61,15 @@ public final class SessionService extends Service {
             return START_NOT_STICKY;
         }
         android.util.Log.i("SplitSecondLifecycle", "session service runs");
-        started = android.os.SystemClock.elapsedRealtime();
-        handler.removeCallbacks(look);
-        handler.postDelayed(look, LOOK_MS);
         return START_NOT_STICKY;
     }
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        closeTask(this);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
     @Override public void onDestroy() {
-        handler.removeCallbacks(look);
         android.util.Log.i("SplitSecondLifecycle", "session service ended");
         super.onDestroy();
     }

@@ -250,7 +250,12 @@ char *cdr_patch_source(const char *original, int pixel, int major)
 {
     char *out;
     if (!pixel) {
-        char *ranged = major >= 1 && major < 3 ? fix_vertex_color_range(original) : strdup(original);
+        /* D3D vertex texture reads preserve the float palette's precision. */
+        char *precise = strstr(original, "precision highp sampler2D;") ? strdup(original) :
+            cdr_insert_before(original, "precision highp float;",
+                "precision highp sampler2D;\nprecision highp samplerCube;\nprecision highp sampler3D;\n");
+        char *ranged = major >= 1 && major < 3 ? fix_vertex_color_range(precise) : strdup(precise);
+        free(precise);
         char *fixed = fix_address_moves(ranged);
         free(ranged);
         out = patch_shader(fixed, 0);

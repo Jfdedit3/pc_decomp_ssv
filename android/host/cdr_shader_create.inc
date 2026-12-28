@@ -207,10 +207,11 @@ static void shader_dump_created(const void *bytes, uint32_t size, int pixel)
     if (!enabled) return;
     uint64_t key = shader_normal_key(bytes, size);
     if (!key) return;
-    mkdir("/sdcard/SplitSecond/shaderdump", 0775);
-    char path[256];
-    snprintf(path, sizeof path, "/sdcard/SplitSecond/shaderdump/%s_%016llx.bin",
-        pixel ? "ps" : "vs", (unsigned long long)key);
+    char directory[1100]; snprintf(directory, sizeof directory, "%s/shaderdump", void_data_dir());
+    mkdir(directory, 0775);
+    char path[1200];
+    snprintf(path, sizeof path, "%s/shaderdump/%s_%016llx.bin",
+        void_data_dir(), pixel ? "ps" : "vs", (unsigned long long)key);
     /* Exclusive creation deduplicates across threads and subsequent launches. */
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0664);
     if (fd < 0) return;

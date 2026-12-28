@@ -15,6 +15,10 @@ static const d3d_native_format astc_storage;
 #include "d3d9_gpumem.inc"
 #include "d3d9_lockshadow.inc"
 
+#include "d3d9_palette.inc"
+#include "d3d9_palette_range.inc"
+#include "d3d9_debris.inc"
+
 extern int d3d_gl_supports_samples(uint32_t format, uint32_t samples);
 
 /* ------------------------------------------------------------------ util */
@@ -84,6 +88,7 @@ static void run_surface_free(void *args)      /* also called again by d3d9_glcar
 #endif
             ) glDeleteRenderbuffers(1, &s->gl);
         else glDeleteTextures(1, &s->gl);
+        if (!SURF_RT(s)->allocation_error) d3d_shader_memory_freed();
     }
     d3d_gl_pass_depth_forget(s);
     free(s);
@@ -134,6 +139,7 @@ static void run_surface_create(void *args)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     apply_swizzle(GL_TEXTURE_2D, s->fmt, s->usage | (s->fmt->depth ? 0 : D3DUSAGE_RENDERTARGET));
     GLenum e = glGetError();
+    SURF_RT(s)->allocation_error = e;
     if (e) void_log("[d3d9] surface %ux%u format %u: GL error %04X", s->width, s->height, s->format, e);
     gm_surface(s);
 }
@@ -663,6 +669,7 @@ static void run_texture_free(void *args)
 {
     d3d_texture *t = *(d3d_texture **)args;
     if (d3d_gl_card_keeps(run_texture_free, t, t)) return;
+    palette_drop(t);
     gm_remove(t);
     d3d_gamma_drop(t);
     if (cdr_renderer_is_vulkan()) {
@@ -671,7 +678,7 @@ static void run_texture_free(void *args)
         free(t);
         return;
     }
-    if (t->gl) { d3d_gl_forget_texture(t->gl); glDeleteTextures(1, &t->gl); }
+    if (t->gl) { d3d_gl_forget_texture(t->gl); glDeleteTextures(1, &t->gl); d3d_shader_memory_freed(); }
     free(t->surfaces);
     free(t);
 }
@@ -862,7 +869,7 @@ uint32_t d3d_texture_surface(d3d_texture *t, uint32_t face, uint32_t level)
 
 /* Upload a w x h rect at (x, y) of a level from guest-layout data whose first
  * row (or block row) is at `data`. */
-typedef struct { d3d_texture *t; uint32_t face, level, x, y, w, h, pitch, trace_discard; } texture_upload_args;
+typedef struct { d3d_texture *t; uint32_t face, level, x, y, w, h, pitch, trace_discard, frame, tid, caller, texture_id, texture_width, vb_id, vb_size; } texture_upload_args;
 
 /* P3k observation before any guest-format conversion, render thread only. */
 extern void d3d_drawid_upload(d3d_texture *, uint32_t, uint32_t, uint32_t, uint32_t,
@@ -898,6 +905,18 @@ static void run_texture_upload(void *args)
         return;
     }
     d3d_gl_before_upload(t->gl);
+    palette_entry *palette = NULL;
+    int renamed = 0;
+    if (palette_candidate(t) && !face && !level && !a->y && a->h == 1 &&
+        a->x <= t->width && a->w <= t->width-a->x) {
+        palette = palette_find(t, 1);
+        if (palette) {
+            palette_observe(palette, (const float *)(a+1), a->x, a->w, a->frame, a->tid, a->caller);
+            palette->upload_texture = a->texture_id; palette->upload_width = a->texture_width;
+            palette->upload_vb = a->vb_id; palette->upload_vb_size = a->vb_size;
+            renamed = palette_rename(palette);
+        }
+    }
     if (t->target == GL_TEXTURE_2D && t->levels == 1 && !a->x && !a->y && a->w == t->width && a->h == t->height)
         d3d_gl_card_uploaded(t, (const uint8_t *)(a + 1), a->pitch, d3d_format_pitch(t->fmt, a->w), d3d_format_rows(t->fmt, a->h));
     if (t->target == GL_TEXTURE_3D) {
@@ -988,8 +1007,9 @@ static void run_texture_upload(void *args)
         glTexSubImage3D(GL_TEXTURE_3D, (GLint)level, (GLint)a->x, (GLint)a->y, 0, (GLsizei)a->w, (GLsizei)a->h, (GLsizei)d,
             t->fmt->format, t->fmt->type, gl_data);
     } else {
-        glTexSubImage2D(face_target(t, face), (GLint)level, (GLint)a->x, (GLint)a->y, (GLsizei)a->w, (GLsizei)a->h,
-            t->fmt->format, t->fmt->type, gl_data);
+        glTexSubImage2D(face_target(t, face), (GLint)level, renamed ? 0 : (GLint)a->x, (GLint)a->y,
+            renamed ? (GLsizei)t->width : (GLsizei)a->w, (GLsizei)a->h,
+            t->fmt->format, t->fmt->type, renamed ? palette->image : gl_data);
     }
     GLenum e = d3d_gl_upload_error();
     if (e) void_log("[d3d9] upload %ux%u at %u,%u level %u format %u: GL error %04X", a->w, a->h, a->x, a->y, level,
@@ -1058,7 +1078,13 @@ void d3d_texture_upload_rect(d3d_texture *t, uint32_t face, uint32_t level, uint
     uint32_t bytes = slices > 1 ? pitch * d3d_format_rows(t->fmt, h) * slices
                                 : pitch * (d3d_format_rows(t->fmt, h) - 1u) + d3d_format_pitch(t->fmt, w);
     texture_upload_args *a = (texture_upload_args *)d3d_rt_begin(run_texture_upload, (uint32_t)sizeof *a + bytes);
-    *a = (texture_upload_args){ t, face, level, x, y, w, h, pitch, 0 };
+    *a = (texture_upload_args){ t, face, level, x, y, w, h, pitch, 0, t->dev->frame, void_thread_id(), g_cur_func, 0, 0, 0, 0 };
+    if (t->format == 116 && t->height == 1) {
+        const d3d_vertex_element *piece = d3d_decl_element((const d3d_decl *)t->dev->st.decl, 5, 0);
+        d3d_buffer *vb = piece && piece->stream < 16 ? t->dev->st.streams[piece->stream] : NULL;
+        a->texture_id = t->com.guest; a->texture_width = t->width;
+        a->vb_id = vb ? vb->com.guest : 0; a->vb_size = vb ? vb->size : 0;
+    }
     d3d_surface *trace_surface = t->surfaces ? t->surfaces[face * t->levels + level] : NULL;
     if (trace_surface && trace_surface->locked && (trace_surface->lock_flags & D3DLOCK_DISCARD)) a->trace_discard = 1;
     memcpy(a + 1, data, bytes);
@@ -1532,9 +1558,10 @@ static uint32_t shadow_collect(uint32_t size)
 static void run_buffer_free(void *args)
 {
     d3d_buffer *b = *(d3d_buffer **)args;
+    palette_buffer_drop(b);
     gm_remove(b);
     if (b->arena) arena_drop(b);
-    if (b->gl) { d3d_gl_forget_buffer(b->gl); glDeleteBuffers(1, &b->gl); }
+    if (b->gl) { d3d_gl_forget_buffer(b->gl); glDeleteBuffers(1, &b->gl); d3d_shader_memory_freed(); }
     free(b->dirty_pages);
     free(b);
 }
@@ -1560,6 +1587,16 @@ static void run_buffer_create(void *args)
     /* Created through the copy target, which no vertex array object records. */
     glBindBuffer(GL_COPY_WRITE_BUFFER, b->gl);
     glBufferData(GL_COPY_WRITE_BUFFER, b->size, NULL, (b->usage & D3DUSAGE_DYNAMIC) ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+    GLenum error = glGetError();
+    if (error && error != GL_OUT_OF_MEMORY)
+        void_log("[gl] error %04X before or at buffer storage (%u bytes)", error, b->size);   /* may be an older one */
+    if (error == GL_OUT_OF_MEMORY) {
+        d3d_gl_forget_buffer(b->gl);
+        glDeleteBuffers(1, &b->gl);
+        b->gl = 0;
+        void_fatal("GLES buffer storage failed: %04X (%u bytes)", error, b->size);
+        return;
+    }
     gm_set(b,b->size,(b->usage&D3DUSAGE_DYNAMIC)?4:3,0,b->format,b->size,1,1);
 }
 
@@ -1732,6 +1769,7 @@ static void run_buffer_lock(void *args)
     ++BUF_RT(b)->rt_locks;
     if (!(flags & D3DLOCK_READONLY)) {
         b->bounds_count = 0;
+        palette_buffer_dirty(b);
         if (cdr_renderer_is_vulkan()) return;
         if (!b->dirty_pages && !offset && size == b->size && (flags & D3DLOCK_NOOVERWRITE)) {
             uint32_t pages = b->size / BUFFER_PAGE_SIZE + (b->size % BUFFER_PAGE_SIZE != 0);
@@ -1785,8 +1823,9 @@ extern int d3d_gl_chain_held;      /* d3d9_glchain.inc */
 static void run_buffer_unlock(void *args)
 {
     d3d_buffer *b = *(d3d_buffer **)args;
-    if (--BUF_RT(b)->rt_locks == 0 && !d3d_buffer_local(b) && !cdr_renderer_is_vulkan() && !d3d_gl_chain_held)
-        d3d_buffer_flush(b);
+    if (--BUF_RT(b)->rt_locks == 0) {
+        if (!d3d_buffer_local(b) && !cdr_renderer_is_vulkan() && !d3d_gl_chain_held) d3d_buffer_flush(b);
+    }
 }
 
 void (*const d3d_buffer_lock_record)(void *) = run_buffer_lock;      /* d3d_gl_chain_waits */

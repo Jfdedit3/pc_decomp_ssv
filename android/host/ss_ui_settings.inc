@@ -157,6 +157,40 @@ static int pg_make(uint32_t screen)
 
 /* ------------------------------------------------ drawing */
 static uint32_t prompt_bar(void) { uint32_t l = prompt_layer(); return l ? l - 4 : 0; }
+
+/* Prompt_PC, both front end and race. In the settled movie the solid part of
+ * the strip starts at 86 + 26 and is 1061.95 units wide. The text lives in
+ * help_mc at x=665. Its authored -563.05 puts the first glyph over the fade.
+ * Work in movie units so the plate, mask and type share the same projection.
+ *
+ * 004DAC80 measures helpText1_txt, 004DB700 updates its scroll from the
+ * layer at bar+4. 004DAD08 and 004DB830 read the same resting position
+ * (bar+3dc, layer+3d8). Keep the wrap distance and moving text intact. */
+static void prompt_help_layout(void)
+{
+    const uint32_t field = 0xD10840u;
+    const float inset = 8, start = 86 + 26 + inset - 665, available = 1061.95f - 2 * inset;
+    uint32_t bar = prompt_bar();
+    if (!bar || bar > GUEST_USER_TOP - 0x6dbu) return;
+    uint32_t phase = rd(bar + 0x3f8);
+    if (phase != 1 && phase != 2) return;
+    uint32_t root = movie_root(rd(bar + 0x6c));
+    if (!root || rd(field + 0xc) != root || !void_vm_readable(bar + 0x6da, 1) ||
+        !MEM8(bar + 0x6da) || !void_vm_writable(bar + 0x3dc, 0x15)) return;
+    float width = rf(bar + 0x3e8), left = rf(bar + 0x3dc);
+    if (!(width > 0) || !isfinite(width) || rf(bar + 0x3e0) != 1150.0f ||
+        !(left >= -665 && left <= start)) return;
+    /* 004DAD3A compares the measured width with the whole wrap distance,
+     * including the fades. Lines that only fit with the fades need to scroll. */
+    if (width > available && !MEM8(bar + 0x3f0)) MEM8(bar + 0x3f0) = 1;
+    if (left == start && rf(bar + 0x3e4) == start && rf(field + 0x14) == start) return;
+    MEMF(bar + 0x3dc) = start; /* 004DAD08, on text changes */
+    MEMF(bar + 0x3e4) = start; /* 004DB8C5, first scrolling position */
+    uint32_t x;
+    memcpy(&x, &start, sizeof x);
+    void_call_guest_this(0x004DA260u, field, 1, &x); /* also synchronises the movie's cached _x */
+}
+
 static void pg_prompts(const char *title, int select)
 {
     uint32_t bar = prompt_bar(), text = pg_string(select ? "TEXT_SELECT;TEXT_BACK;;;;" : ";TEXT_BACK;;;;"), mask = select ? 3 : 2, root = movie_root(layer_wrapper(prompt_layer()));
@@ -367,6 +401,7 @@ static uint32_t pg_buttons(uint32_t mask)
 /* Once per frame, after touch: `mask` = the buttons of this frame. Returns those the game may still see. */
 static uint32_t pg_frame(uint32_t receiver_screen, uint32_t mask)
 {
+    prompt_help_layout();
     static const int8_t order[8] = {0, 1, 3, 4, 5, 6, 7, PG_ENTRY};
     uint32_t screens = rd(P_FRONTEND), now = rd(rd(screens + 0xC) + 148), next = rd(rd(screens + 0x10) + 148);
     uint32_t screen = now && rd(now) == V_OPTIONS ? now : next && rd(next) == V_OPTIONS ? next : 0;

@@ -2,6 +2,7 @@
 /* DirectInput 8: the system keyboard and mouse, fed by input.c. */
 #include "com.h"
 #include "input.h"
+#include "ss_pad_labels.h"
 
 static const uint8_t IID_IDirectInput8A[16] = {0x30,0x80,0x79,0xBF,0x3A,0x48,0xA2,0x4D,0xAA,0x99,0x5D,0x64,0xED,0x36,0x97,0x00};
 static const uint8_t IID_IDirectInput8W[16] = {0x31,0x80,0x79,0xBF,0x3A,0x48,0xA2,0x4D,0xAA,0x99,0x5D,0x64,0xED,0x36,0x97,0x00};
@@ -74,24 +75,32 @@ COM_METHOD(dev, GetCapabilities, 2)
     return DI_OK;
 }
 
+static int pad_object(device_t *d, uint32_t obj, unsigned i, uint32_t size)
+{
+    const uint32_t axis_guid[6]={0xA36D02E0,0xA36D02E1,0xA36D02E2,0xA36D02F4,0xA36D02F5,0xA36D02E3};
+    const uint8_t tail[12]={0xF3,0xC9,0xCF,0x11,0xBF,0xC7,0x44,0x45,0x53,0x54,0,0};
+    if (i>=17 || size<(d->wide?552u:292u) || size>(d->wide?576u:316u) || !void_vm_writable(obj,size)) return 0;
+    uint32_t kind=i<6?2:i==6?16:4, instance=i<6?i:i==6?0:i-7;
+    memset(GPTR(obj),0,size); MEM32(obj)=size;
+    MEM32(obj+4)=i<6?axis_guid[i]:i==6?0xA36D02F2:0xA36D02F0;
+    memcpy(GPTR(obj+8),tail,12);
+    MEM32(obj+20)=i<6?i*4:i==6?32:48+i-7;
+    MEM32(obj+24)=kind|(instance<<8); MEM32(obj+28)=i<6?0x100:0;
+    char generic[32];
+    snprintf(generic,sizeof generic,i<6?"Axis %u":i==6?"POV %u":"Button %u",instance);
+    const char *name=ss_pad_present() ? ss_pad_object_name(i) : generic;
+    if(d->wide) void_utf8_to_gw(name,obj+32,260); else void_utf8_to_ga(name,obj+32,260);
+    return 1;
+}
 COM_METHOD(dev, EnumObjects, 4)
 {
     device_t *d=(device_t *)void_com_host(THIS_);
     if(d->kind!=DEV_PAD) return DI_OK;
     uint32_t obj=void_galloc(576), filter=ARG(3);
-    const uint32_t axis_guid[6]={0xA36D02E0,0xA36D02E1,0xA36D02E2,0xA36D02F4,0xA36D02F5,0xA36D02E3};
-    const uint8_t tail[12]={0xF3,0xC9,0xCF,0x11,0xBF,0xC7,0x44,0x45,0x53,0x54,0,0};
     for(unsigned i=0;i<17;++i) {
-        uint32_t kind=i<6?2:i==6?16:4, instance=i<6?i:i==6?0:i-7;
+        uint32_t kind=i<6?2:i==6?16:4;
         if(filter && !(filter&kind)) continue;
-        memset(GPTR(obj),0,576); MEM32(obj)=d->wide?576:316;
-        MEM32(obj+4)=i<6?axis_guid[i]:i==6?0xA36D02F2:0xA36D02F0;
-        memcpy(GPTR(obj+8),tail,12);
-        MEM32(obj+20)=i<6?i*4:i==6?32:48+i-7;
-        MEM32(obj+24)=kind|(instance<<8);
-        MEM32(obj+28)=i<6?0x100:0;
-        char name[32]; snprintf(name,sizeof name,i<6?"Axis %u":i==6?"POV %u":"Button %u",instance);
-        if(d->wide) void_utf8_to_gw(name,obj+32,260); else void_utf8_to_ga(name,obj+32,260);
+        if (!pad_object(d,obj,i,d->wide?576:316)) break;
         uint32_t args[2]={obj,ARG(2)};
         if(!void_call_guest(ARG(1),2,args,1)) break;
     }
@@ -237,7 +246,29 @@ COM_METHOD(dev, SetDataFormat, 2)
 
 COM_METHOD(dev, SetEventNotification, 2) { ((device_t *)void_com_host(THIS_))->event = ARG(1); return DI_OK; }
 COM_METHOD(dev, SetCooperativeLevel, 3) { return DI_OK; }
-COM_METHOD(dev, GetObjectInfo, 4) { return DIERR_UNSUPPORTED; }
+COM_METHOD(dev, GetObjectInfo, 4)
+{
+    device_t *d=(device_t *)void_com_host(THIS_);
+    if (d->kind!=DEV_PAD) return DIERR_UNSUPPORTED;
+    uint32_t out=ARG(1), object=ARG(2), how=ARG(3), size;
+    if (!void_vm_readable(out,4)) return DIERR_INVALIDPARAM;
+    size=MEM32(out);
+    if (how==1 && d->object_count) {
+        unsigned j;
+        for (j=0;j<d->object_count;++j) if (d->object_ofs[j]==object) { object=d->object_src[j]; break; }
+        if (j==d->object_count) return DIERR_INVALIDPARAM;
+    }
+    for (unsigned i=0;i<17;++i) {
+        unsigned kind=i<6?2:i==6?16:4, instance=i<6?i:i==6?0:i-7;
+        unsigned offset=i<6?i*4:i==6?32:48+i-7;
+        if ((how==1 && object==offset) || (how==2 && (object>>8)==instance && (object&kind))) {
+            if (!pad_object(d,out,i,size)) return DIERR_INVALIDPARAM;
+            if (how==1) MEM32(out+20)=ARG(2);
+            return DI_OK;
+        }
+    }
+    return DIERR_INVALIDPARAM;
+}
 
 static void fill_instance(uint32_t out, int kind, int wide)
 {

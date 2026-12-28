@@ -1,0 +1,127 @@
+"""Generate/check palette inputs from the project's original D3D9 shader dumps."""
+import argparse
+from pathlib import Path
+import struct
+
+
+# Captured on Android in drawid-run3 and drawid-run4, shader_7E3C476B.bin.
+# SHA-256 f3d800d40934b0a523dc14e93765517f24b4bfe670ec968aa2e5654579a95f37.
+# DCL v1 = TEXCOORD0, first c40 MAD reads v1.x. Match without DBUG like GLES.
+RUNTIME_MATRIX = {0x589a931c98035b6b: (1, 0, 0)}
+
+
+def shader_input(data, deform=False):
+    texture = b'DeformVertexPosition_DeformTexture' if deform else b'vertexTextureSkinning_matrixTexture'
+    properties = b'DeformVertexPosition_DeformTextureProperties' if deform else b'vertexTextureSkinning_packedData'
+    if data[2:4] != b'\xfe\xff' or texture+b'\0' not in data:
+        return None
+    words = struct.unpack('<%dI' % (len(data)//4), data)
+    base = data.index(b'CTAB')+4
+    _, _, _, count, info, _, _ = struct.unpack_from('<7I', data, base)
+    packed = None
+    for i in range(count):
+        name, _, reg, _, _, _, _ = struct.unpack_from('<IHHHHII', data, base+info+20*i)
+        if data[base+name:data.index(b'\0', base+name)] == properties:
+            packed = reg
+    assert packed == (48 if deform else 40), ('unexpected palette constant', packed)
+    declarations, hits = {}, set()
+    moves = {}
+    key, p = 0xcbf29ce484222325, 0
+    regtype = lambda x: ((x >> 28) & 7) | ((x >> 8) & 0x18)
+    while p < len(words):
+        token = words[p]
+        op = token & 0xffff
+        comment = p and op == 0xfffe
+        n = 1 if not p else 1+((token >> 16) & 0x7fff if comment else (token >> 24) & 15)
+        assert p+n <= len(words), 'truncated shader'
+        if not (comment and n > 1 and words[p+1] == 0x47554244):
+            for byte in data[p*4:(p+n)*4]:
+                key = ((key ^ byte)*0x100000001b3) & 0xffffffffffffffff
+        if p and op == 31:
+            usage, register = words[p+1:p+3]
+            if regtype(register) == 1:
+                declarations[register & 0x7ff] = (usage & 31, (usage >> 16) & 15)
+        if deform and p and op == 1:
+            dest, src = words[p+1:p+3]
+            if regtype(dest) == 0 and regtype(src) == 1:
+                for lane in range(3):
+                    if dest & (1 << (16+lane)):
+                        moves[dest & 0x7ff, lane] = (src & 0x7ff, (src >> (16+2*lane)) & 3)
+        if p and op == 4:
+            args = words[p+2:p+5]
+            for x, y in ((0, 1), (1, 0)):
+                if deform:
+                    if regtype(args[x]) == 0 and regtype(args[y]) == 2 and args[y] & 0x7ff == packed:
+                        # The three point IDs are gathered before the c48 address MAD.
+                        v = [moves[args[x] & 0x7ff, k] for k in range(3)]
+                        register = v[0][0]
+                        usage, index = declarations[register]
+                        if (v != [(register, 3), (register+1, 0), (register+1, 1)] or
+                                usage != 5 or declarations[register+1] != (5, index+1)):
+                            raise ValueError(f'unknown point layout {v} {declarations}')
+                        hits.add((register, index, 3))
+                    continue
+                # First address MAD is the slot16 palette; later MADs may address motion data.
+                if (not hits and regtype(args[x]) == 1 and regtype(args[y]) == 2 and args[y] & 0x7ff == packed
+                        and ((args[y] >> 16) & 3) == 0):
+                    register = args[x] & 0x7ff
+                    usage, index = declarations[register]
+                    assert usage == 5, ('unexpected semantic', usage)
+                    hits.add((register, index, (args[x] >> 16) & 3))
+        p += n
+    assert len(hits) == 1, ('ambiguous/missing palette input', hits)
+    return key, hits.pop()
+
+
+def generate(folders, deform=False):
+    table = {}
+    observed = {}
+    for folder in folders:
+        trace = folder.name.startswith('drawid-run')
+        for path in sorted(folder.glob('shader_*.bin' if trace else '*.bin')):
+            row = shader_input(path.read_bytes(), deform)
+            if row:
+                key, value = row
+                # Optional captures cannot replace any required game dump.
+                target = observed if trace or (not deform and key in RUNTIME_MATRIX) else table
+                if key in target and target[key] != value:
+                    raise ValueError(f'inconsistent shader input {key:016x}')
+                target[key] = value
+    expected = 69 if deform else 51
+    if len(table) != expected:
+        raise ValueError(f'expected all {expected} game palette vertex shaders, got {len(table)}')
+    if not deform:
+        table.update(RUNTIME_MATRIX)
+    for key, value in observed.items():
+        if table.get(key) != value:
+            raise ValueError(f'unknown or inconsistent captured palette input {key:016x}: {value}')
+    lines = ['/* Generated by tools/generate_palette_inputs.py; do not edit. */\n',
+             'typedef struct { uint64_t key; uint8_t input_register, usage_index, component; } palette_input;\n',
+             'static const palette_input palette_inputs[] = {\n']
+    for key, (register, index, component) in sorted(table.items()):
+        lines.append('    { UINT64_C(0x%016x), %u, %u, %u },\n' % (key, register, index, component))
+    if deform:
+        lines[1:3] = ['static const palette_input deform_inputs[] = {\n']
+    return ''.join(lines)+'};\n'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('dumps', nargs='+', type=Path)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--deform', action='store_true', help='generate the s2 control point input table')
+    parser.add_argument('--check', action='store_true')
+    args = parser.parse_args()
+    if args.output is None:
+        file = 'd3d9_deform_inputs.inc' if args.deform else 'd3d9_palette_inputs.inc'
+        args.output = Path(__file__).resolve().parents[1]/'android/host'/file
+    result = generate(args.dumps, args.deform)
+    if args.check:
+        assert args.output.read_text() == result, 'palette shader missing or stale input table; regenerate'
+    else:
+        args.output.write_text(result, newline='\n')
+    print(result.count('UINT64_C('), 'palette shader inputs', 'verified' if args.check else 'generated')
+
+
+if __name__ == '__main__':
+    main()

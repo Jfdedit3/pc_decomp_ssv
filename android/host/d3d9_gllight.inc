@@ -316,7 +316,7 @@ static void light_before(d3d_device *d, uint32_t primitive, uint32_t start_verte
     }
     said = wrong * 2 + known;
     scene_format(d, !wrong);
-    if (gles_light <= 0 || !known || !rs[7] || !rs[14] || !z || d->ds->container != z || d->ds->level || d->ds->multisample || d->ds->container->levels != 1) return;
+    if ((effect_disabled & EFFECT_DEPTH) || gles_light <= 0 || !known || !rs[7] || !rs[14] || !z || d->ds->container != z || d->ds->level || d->ds->multisample || d->ds->container->levels != 1) return;
     light_shifted = 1;
     depth_feedback_valid = 0;        /* a copy made earlier in the frame is not moved */
     if (gles_light_early < 0) {

@@ -19,17 +19,33 @@ static _Atomic uint64_t callbacks;
 static _Atomic uint64_t pcm_samples, pcm_nonzero;
 static _Atomic uint64_t callback_lock_misses, callback_silent;
 static int sink_profile, pcm_profile;
+static uint32_t output_channels = 2;
+static _Atomic uint64_t clipped_samples;
+int ss_audio_output_mode(void)
+{
+    const char *s = getenv("SS_AUDIO_OUTPUT");
+    return s && !strcmp(s, "surround") ? 1 : s && !strcmp(s, "legacy") ? 2 : 0;
+}
 
 static void mix(int16_t *out, uint32_t frames)
 {
-    memset(out, 0, (size_t)frames * 4);
+    memset(out, 0, (size_t)frames * output_channels * sizeof(*out));
     if (void_audio_pause_state() & 1) return;
     if (pthread_mutex_trylock(&ss_audio_mutex)) { atomic_fetch_add(&callback_lock_misses, 1); return; }
     for (uint32_t at = 0; at < frames;) {
-        int32_t sum[SS_AUDIO_BLOCK * 2] = {0};
+        int32_t sum[SS_AUDIO_BLOCK * 6] = {0}, bink[SS_AUDIO_BLOCK * 2] = {0};
         uint32_t n = frames-at < SS_AUDIO_BLOCK ? frames-at : SS_AUDIO_BLOCK;
-        ss_fmod_mix(sum, n); ss_bink_mix(sum, n);
-        for (uint32_t i = 0; i < n*2; ++i) out[at*2+i] = sum[i] > 32767 ? 32767 : sum[i] < -32768 ? -32768 : sum[i];
+        ss_fmod_mix(sum, n, output_channels); ss_bink_mix(bink, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            sum[i*output_channels] += bink[2*i];
+            sum[i*output_channels+1] += bink[2*i+1];
+        }
+        uint64_t clipped = 0;
+        for (uint32_t i = 0; i < n*output_channels; ++i) {
+            clipped += sum[i] > 32767 || sum[i] < -32768;
+            out[at*output_channels+i] = sum[i] > 32767 ? 32767 : sum[i] < -32768 ? -32768 : sum[i];
+        }
+        atomic_fetch_add_explicit(&clipped_samples, clipped, memory_order_relaxed);
         at += n;
     }
     pthread_mutex_unlock(&ss_audio_mutex);
@@ -41,9 +57,9 @@ static aaudio_data_callback_result_t render(AAudioStream *s, void *u, void *out,
     if (pcm_profile && n > 0) {
         const int16_t *pcm = out;
         uint64_t nonzero = 0;
-        for (int32_t i = 0; i < n * 2; ++i) nonzero += pcm[i] != 0;
+        for (int32_t i = 0; i < n * output_channels; ++i) nonzero += pcm[i] != 0;
         if (!nonzero) atomic_fetch_add(&callback_silent, 1);
-        atomic_fetch_add(&pcm_samples, (uint64_t)n * 2);
+        atomic_fetch_add(&pcm_samples, (uint64_t)n * output_channels);
         atomic_fetch_add(&pcm_nonzero, nonzero);
     }
     atomic_fetch_add(&callbacks, 1);
@@ -51,14 +67,14 @@ static aaudio_data_callback_result_t render(AAudioStream *s, void *u, void *out,
 }
 static void error(AAudioStream *s, void *u, aaudio_result_t e)
 { (void)s; (void)u; (void)e; atomic_store(&failed, 1); }
-static int open_stream(aaudio_performance_mode_t mode)
+static int open_stream(aaudio_performance_mode_t mode, uint32_t count)
 {
     AAudioStreamBuilder *b = NULL;
     if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return 0;
     AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
     AAudioStreamBuilder_setSampleRate(b, SS_AUDIO_RATE);
-    AAudioStreamBuilder_setChannelCount(b, 2);
+    aaudio_game_channels(b, (int)count);
     AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
     AAudioStreamBuilder_setPerformanceMode(b, mode);
     aaudio_game_attributes(b, AAUDIO_CONTENT_TYPE_MUSIC);
@@ -68,17 +84,69 @@ static int open_stream(aaudio_performance_mode_t mode)
     AAudioStreamBuilder_delete(b);
     if (r != AAUDIO_OK) { stream = NULL; return 0; }
     if (AAudioStream_getSampleRate(stream) != SS_AUDIO_RATE ||
-        AAudioStream_getChannelCount(stream) != 2 || AAudioStream_getFormat(stream) != AAUDIO_FORMAT_PCM_I16) {
+        AAudioStream_getChannelCount(stream) != (int32_t)count || AAudioStream_getFormat(stream) != AAUDIO_FORMAT_PCM_I16) {
         AAudioStream_close(stream); stream = NULL; return 0;
     }
+    output_channels = count;
     int burst = AAudioStream_getFramesPerBurst(stream);
     AAudioStream_setBufferSizeInFrames(stream, burst * 2);
     if (AAudioStream_requestStart(stream) != AAUDIO_OK) {
         AAudioStream_close(stream); stream = NULL; return 0;
     }
-    void_log("[ss-audio] AAudio 48000 stereo PCM16: burst %d buffer %d performance %d",
-        burst, AAudioStream_getBufferSizeInFrames(stream), AAudioStream_getPerformanceMode(stream));
+    void_log("[ss-audio] AAudio 48000 PCM16 channels=%u: burst %d buffer %d performance %d",
+        count, burst, AAudioStream_getBufferSizeInFrames(stream), AAudioStream_getPerformanceMode(stream));
     return 1;
+}
+static pthread_mutex_t rest_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t rest_over;
+static pthread_once_t rest_once = PTHREAD_ONCE_INIT;
+static void rest_init(void)
+{
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&rest_over, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
+void ss_audio_wake(void)
+{
+    pthread_once(&rest_once, rest_init);
+    pthread_mutex_lock(&rest_lock);
+    pthread_cond_signal(&rest_over);
+    pthread_mutex_unlock(&rest_lock);
+}
+
+/* Only sleep through the surplus above the unchanged lead, in output frames.
+ * Keep the 2 ms retry for an empty queue, null clock or inconsistent snapshot.
+ * Lifecycle changes interrupt either wait, including a fast pause/resume. */
+static void rest(uint64_t pause, uint32_t ahead)
+{
+    pthread_once(&rest_once, rest_init);
+    pthread_mutex_lock(&rest_lock);
+    if (void_audio_pause_state() == pause) {
+        if (pause & 1) {
+            pthread_cond_wait(&rest_over, &rest_lock);
+        } else {
+            struct timespec until;
+            clock_gettime(CLOCK_MONOTONIC, &until);
+            long ns = stream ? (long)((uint64_t)ahead * 1000000000 / SS_AUDIO_RATE) : 0;
+            until.tv_nsec += ns < 2000000 ? 2000000 : ns > 20000000 ? 20000000 : ns;
+            if (until.tv_nsec >= 1000000000) { until.tv_nsec -= 1000000000; ++until.tv_sec; }
+            pthread_cond_timedwait(&rest_over, &rest_lock, &until);
+        }
+    }
+    pthread_mutex_unlock(&rest_lock);
+}
+
+
+static int reopen_stream(void)
+{
+    if (ss_audio_output_mode() == 1) {
+        if (open_stream(AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 6) || open_stream(AAUDIO_PERFORMANCE_MODE_NONE, 6)) return 1;
+        void_log("[ss-audio] 5.1 unavailable: using stereo fold-down; retry 5.1 on next reopen");
+    }
+    return open_stream(AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 2) || open_stream(AAUDIO_PERFORMANCE_MODE_NONE, 2);
 }
 static void *worker(void *unused)
 {
@@ -105,20 +173,22 @@ static void *worker(void *unused)
         epoch = pause;
         if (sink_profile && stream && now - sink_report_at >= 5000000000ull) {
             sink_report_at = now;
-            void_log("[ss-audio] sink callbacks=%llu xruns=%d pcm_profile=%d samples=%llu nonzero=%llu lock_misses=%llu silent_callbacks=%llu lock_wait_ms=%.2f mix_ms=%.2f attempts=%llu blocks=%llu",
+            void_log("[ss-audio] sink callbacks=%llu xruns=%d pcm_profile=%d samples=%llu nonzero=%llu lock_misses=%llu silent_callbacks=%llu lock_wait_ms=%.2f mix_ms=%.2f attempts=%llu blocks=%llu clipped_samples=%llu",
                 (unsigned long long)count, AAudioStream_getXRunCount(stream), pcm_profile,
                 (unsigned long long)atomic_load(&pcm_samples),
                 (unsigned long long)atomic_load(&pcm_nonzero),
                 (unsigned long long)atomic_load(&callback_lock_misses),
                 (unsigned long long)atomic_load(&callback_silent),
-                lock_wait_ns/1e6, mix_ns/1e6, (unsigned long long)attempts, (unsigned long long)blocks);
+                lock_wait_ns/1e6, mix_ns/1e6, (unsigned long long)attempts, (unsigned long long)blocks,
+                (unsigned long long)atomic_load(&clipped_samples));
             lock_wait_ns=mix_ns=attempts=blocks=0;
         }
         int produced = 0;
+        uint32_t ahead = 0;
         if (!(pause & 1)) {
             if (!stream && now >= retry_at) {
                 atomic_store(&failed, 0);
-                if (open_stream(AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) || open_stream(AAUDIO_PERFORMANCE_MODE_NONE)) {
+                if (reopen_stream()) {
                     delay = 20000000; last_callback = now;
                 } else {
                     retry_at = now + delay;
@@ -128,7 +198,7 @@ static void *worker(void *unused)
             }
             /* Guest producer holds the machine, but never the callback mutex
              * while calling the lifted DSP graph. Stop/close serialize here. */
-            if (ss_fmod_needs_produce()) {
+            if (ss_fmod_needs_produce(&ahead)) {
                 uint64_t wait_at = sink_profile ? void_monotonic_ns() : 0;
                 void_machine_enter();
                 uint64_t mix_at = sink_profile ? void_monotonic_ns() : 0;
@@ -150,12 +220,12 @@ static void *worker(void *unused)
                 if (sink_profile) { lock_wait_ns += mix_at-wait_at; mix_ns += void_monotonic_ns()-mix_at; ++attempts; blocks += produced != 0; }
             }
             if (!stream && now - null_at >= 10000000ull) {
-                int16_t discard[SS_AUDIO_BLOCK*2]; mix(discard, SS_AUDIO_BLOCK); null_at = now;
+                int16_t discard[SS_AUDIO_BLOCK*6]; mix(discard, SS_AUDIO_BLOCK); null_at = now;
             }
         } else null_at = now;
         /* Refill promptly, releasing the machine between every block. */
         if (produced) continue;
-        struct timespec nap = {0, 2000000}; nanosleep(&nap, NULL);
+        rest(pause, ahead);
     }
     return NULL;
 }

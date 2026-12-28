@@ -19,10 +19,12 @@ char *cdr_insert_before(const char *src, const char *anchor, const char *text);
 char *cdr_patch_source(const char *original, int pixel, int major);
 char *alpha_test_source(const char *src, int mode);
 /* gles-fade, gles-blur, gles-light-sun, gles-light-swap: the host makes these variants from the text of the record, the pack holds only the game's shader. */
+static char *srgb_flat_source(const char *source, uint32_t key) { (void)source; (void)key; return NULL; }
 static char *fade_source(const char *source) { return strdup(source); }
 static char *blur_source(const char *source) { return strdup(source); }
 static char *sun_source(const char *source) { return strdup(source); }
 static char *depth_left_source(const char *source, uint32_t which) { (void)which; return strdup(source); }
+#include "d3d9_boa.inc"
 #include "texts.inc"
 static d3d_shader *load(const char *path)
 {

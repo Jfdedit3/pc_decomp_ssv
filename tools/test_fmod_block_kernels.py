@@ -30,6 +30,33 @@ def syms(so):
 _pe=pefile.PE(str(ROOT/'original/modules/fmodex.dll')); IMG=bytearray(_pe.OPTIONAL_HEADER.SizeOfImage)
 for s in _pe.sections: d=s.get_data()[:s.Misc_VirtualSize]; IMG[s.VirtualAddress:s.VirtualAddress+len(d)]=d
 IMG=bytes(IMG)
+
+def relocations(raw):
+    if not raw.startswith(b'APS2'):
+        return list(struct.iter_unpack('<QQq',raw))
+    at=4
+    def read():
+        nonlocal at
+        v=shift=0
+        while True:
+            b=raw[at];at+=1;v|=(b&127)<<shift;shift+=7
+            if not b&128:return v-(1<<shift) if b&64 else v
+    count,offset=read(),read();addend=0;rows=[]
+    while len(rows)<count:
+        size,flags=read(),read()
+        delta=read() if flags&2 else None
+        info=read() if flags&1 else None
+        if flags&8:
+            if flags&4:addend+=read()
+        else:addend=0
+        for _ in range(size):
+            offset+=delta if flags&2 else read()
+            value=info if flags&1 else read()
+            if flags&8 and not flags&4:addend+=read()
+            rows.append((offset,value,addend))
+    assert len(rows)==count and at==len(raw)
+    return rows
+
 class Lib:
     def __init__(s,so,env=()):
         s.S=syms(so); s.uc=u=Uc(UC_ARCH_ARM64,UC_MODE_ARM); data=open(so,'rb').read(); e=ELFFile(open(so,'rb'))
@@ -39,9 +66,10 @@ class Lib:
         def stub(n):
             if n not in s.imp: s.imp[n]=STUB+0x10000+16*len(s.imp)
             return s.imp[n]
-        for sec in ('.rela.dyn','.rela.plt'):
-            q=e.get_section_by_name(sec); a=np.frombuffer(data,dtype=np.dtype('<u8,<u8,<i8'),count=q['sh_size']//24,offset=q['sh_offset'])
-            for o,i,ad in a.tolist():
+        for sec in ('.rela.dyn','.rela.plt','.android.rela.dyn'):
+            q=e.get_section_by_name(sec)
+            if q is None:continue
+            for o,i,ad in relocations(q.data()):
                 t=i&0xffffffff
                 if t==1027: v=LB+ad
                 else: v0,sh=vals[i>>32]; v=(stub(names[i>>32]) if sh=='SHN_UNDEF' else v0 if sh=='SHN_ABS' else LB+v0)+(ad if t!=1026 else 0)
@@ -50,6 +78,9 @@ class Lib:
         u.mem_map(STUB,0x40000); u.mem_write(STUB,b'\xc0\x03\x5f\xd6'*0x10000); u.mem_map(HSTK,0x100000); u.mem_map(HEAP,0x100000); u.mem_map(TLS,0x10000)
         u.reg_write(UC_ARM64_REG_TPIDR_EL0,TLS); u.reg_write(UC_ARM64_REG_CPACR_EL1,3<<20); u.mem_write(TLS+16,struct.pack('<Q',CPU))
         u.mem_map(G+DLL,(len(IMG)+0xffff)&~0xffff); u.mem_write(G+DLL,IMG); u.mem_map(G+AR,ARN); u.mem_map(G+STK,STKN)
+        for key,value in (('void_cpu_tls_offset',16),('g_mem_base',G)):
+            if key in s.S: u.mem_write(LB+s.S[key],struct.pack('<Q',value))
+        if 'void_cpu_tls_legacy' in s.S: u.mem_write(LB+s.S['void_cpu_tls_legacy'],struct.pack('<I',0))
         env=[f'{k}={v}' for k,v in dict({'SS_FMOD_NATIVE_DSP':'1'},**dict(env)).items()]; at=HEAP+0x1000; ptr=[]
         for x in env: u.mem_write(at,x.encode()+b'\0'); ptr.append(at); at+=len(x)+1
         u.mem_write(HEAP+0x200,struct.pack(f'<{len(ptr)+1}Q',*ptr,0)); u.mem_write(HEAP+0x100,struct.pack('<Q',HEAP+0x200))
@@ -271,7 +302,36 @@ def finite(r,AB,st,case):      # host function, called directly
     if g!=[want,want]: raise SystemExit(f'DIFF finite {case} n {n} lim {lim}: {g} want {want}')
     st['calls']+=1; st['frames']+=n
 
-if __name__=='__main__':
+def column_zero(library):
+    """Use pristine lifted code in the same library as the matrix oracle."""
+    global COUNT
+    COUNT=False
+    A=Lib(library,env={'SS_FMOD_NATIVE_DSP':'0'});B=Lib(library);AB=(A,B)
+    st=dict(calls=0,frames=0,old=0,new=0,**{'libc bytes':0})
+    for shape in range(4):
+        for n in (1,3,4,7,61,64):
+            for alignment in (0,4,8,12):
+                put(AB,AR,bytes(ARN));o=bytearray(0x140);lev=AR+0x3000
+                struct.pack_into('<HH',o,0x24,6,6);struct.pack_into('<f',o,0xF4,1.)
+                for row in range(6):
+                    target=np.zeros(16,np.float32);target[0]=(row+1)/7 if shape!=1 else float(row==0)
+                    current=target.copy()
+                    if shape==2:target[:]=0
+                    if shape==3:current[0]=0
+                    for off,q,v in ((0x28,0,target),(0x68,1,current),(0xA8,2,np.zeros(16,np.float32))):
+                        at=lev+0x40*(3*row+q);struct.pack_into('<I',o,off+4*row,at);put(AB,at,v.tobytes())
+                put(AB,OBJ,o)
+                rng=np.random.default_rng(shape*1000+n+alignment)
+                put(AB,IN,rng.uniform(-1,1,n*6).astype(np.float32).tobytes())
+                put(AB,BOUT,rng.uniform(-1,1,n*6+4).astype(np.float32).tobytes())
+                run(A,B,'sub_1004F180',u4(BOUT+alignment,IN,6,6,n),OBJ,f'column-zero shape {shape} n {n} align {alignment}',st)
+                st['frames']+=n
+    print('PASS column-zero matrix against pure lifted code:',st)
+
+
+if __name__=='__main__' and len(sys.argv)==3 and sys.argv[1]=='--column-zero':
+    column_zero(sys.argv[2])
+elif __name__=='__main__':
     SETS=['reverb0','reverb1','biquad','mix','resample','memset','matrix','finite']
     if len(sys.argv)>4:
         kind,s0,N=sys.argv[3],int(sys.argv[4]),int(sys.argv[5]); A,B=Lib(sys.argv[1]),Lib(sys.argv[2]); COUNT=False

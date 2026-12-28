@@ -137,6 +137,12 @@ final class Install {
     /** The part's folder: the fixed one, else the player's choice, else the template's default. */
     static File folder(Context context, Spec spec, Spec.Distribution d, Spec.Part p) {
         File fallback = p.fallbackFolder.isEmpty() ? null : spec.resolve(context, p.fallbackFolder);
+        /* An optional part declared inside the required part's folder follows
+         * that selection until the player explicitly chooses its own source. */
+        if (!p.fixed && p.optional && State.get(context, State.CHOICES, key(d, p), "").isEmpty())
+            for (Spec.Part base : d.parts)
+                if (!base.fixed && !base.optional && p.folder.equals(base.folder) && p.folderGroup.equals(base.folderGroup))
+                    return folder(context, spec, d, base);
         if (p.fixed && !mount(context, d, p).isEmpty()) {
             String chosen = State.get(context, State.CHOICES, key(d, p), "");
             if (!chosen.isEmpty()) return new File(chosen);
@@ -164,12 +170,40 @@ final class Install {
     }
 
     static File defaultImportTarget(Context context, Spec spec, Spec.Part part) {
+        if (!part.optional && !part.fixed) for (Spec.Distribution d : spec.distributions)
+            if (d.parts.contains(part)) for (Spec.Part addon : d.parts)
+                if (coupledBase(d, addon) == part && mount(context, d, addon).isEmpty()) {
+                    File waiting = folder(context, spec, d, addon);
+                    if (onlyAddons(d, part, waiting)) return waiting;
+                }
         boolean dualLayout = !part.fallbackFolder.isEmpty();
         File target = spec.resolve(context, dualLayout && !Storage.allFiles(context) ? part.fallbackFolder : part.folder);
         if (part.fixed || !target.exists() || present(part, target)) return target;
         String[] contents = dualLayout ? target.list() : null;
         if (contents != null && contents.length == 0) return target;
         return target(target.getParentFile(), target.getName());
+    }
+
+    /** A base archive may join an unpacked addition without replacing its files. */
+    static boolean onlyAddons(Spec.Distribution d, Spec.Part base, File root) {
+        if (base.optional || base.fixed || base.folder == null || present(base, root)) return false;
+        List<Glob> allowed = new ArrayList<>();
+        for (Spec.Part addon : d.parts) if (coupledBase(d, addon) == base && present(addon, root))
+            for (String path : addon.required) allowed.add(new Glob(path));
+        return !allowed.isEmpty() && onlyAddonFiles(root, "", allowed);
+    }
+
+    private static boolean onlyAddonFiles(File root, String prefix, List<Glob> allowed) {
+        File[] files = root.listFiles();
+        if (files == null || isLink(root)) return false;
+        for (File file : files) {
+            String path = prefix + file.getName();
+            if (isLink(file)) return false;
+            if (file.isDirectory()) {
+                if (!onlyAddonFiles(file, path + "/", allowed)) return false;
+            } else if (!path.equals(NO_MEDIA) && !wanted(path, allowed)) return false;
+        }
+        return true;
     }
 
     /** The archive a mounted part is played from (its content URI), "" when it is a folder. */
@@ -240,6 +274,8 @@ final class Install {
     }
 
     static File textureCacheRoot(Context context, Spec spec, Spec.Distribution d, File game) {
+        File override = PortHooks.of(context).textureCacheRoot(context, d.id, game);
+        if (override != null) return override;
         if (!spec.separateTextureCache) return game;
         File source = game;
         try { source = game.getCanonicalFile(); } catch (IOException ignored) { }
@@ -253,16 +289,51 @@ final class Install {
         return new File(context.getFilesDir(), "texture-caches/" + key);
     }
 
-    static void choose(Context context, Spec.Distribution d, Spec.Part p, File folder) {
-        boolean archived = !mount(context, d, p).isEmpty();
+    static Spec.Part coupledBase(Spec.Distribution d, Spec.Part p) {
+        if (!p.optional) return null;
+        for (Spec.Part base : d.parts)
+            if (!base.optional && base.fixed == p.fixed && base.folder.equals(p.folder)
+                    && base.folderGroup.equals(p.folderGroup)) return base;
+        return null;
+    }
+
+    static void record(Context context, Spec.Distribution d, Spec.Part p, File folder, String source) {
         State.update(context, State.CHOICES, values -> {
-            /* Parts in the same folder came from the same archive: none may go on pointing at it. */
-            for (Spec.Part part : d.parts) if (part == p || part.fixed && p.fixed && part.folder.equals(p.folder)) values.remove(key(d, part) + ".mount");
+            String previous = values.getProperty(key(d, p), "");
+            String previousMount = values.getProperty(key(d, p) + ".mount", "");
             values.setProperty(key(d, p), folder.getAbsolutePath());
+            if (source.isEmpty()) values.remove(key(d, p) + ".mount");
+            else values.setProperty(key(d, p) + ".mount", source);
+            if (!previous.equals(folder.getAbsolutePath()) || !previousMount.equals(source))
+                for (Spec.Part part : d.parts) if (coupledBase(d, part) == p) {
+                    values.remove(key(d, part) + ".mount");
+                    if (present(part, folder)) values.setProperty(key(d, part), folder.getAbsolutePath());
+                    else values.remove(key(d, part));
+                }
         });
-        if (!archived) return;
-        delete(sidecar(context, d, p));
-        archiveIndex(context, d, p).delete();
+    }
+
+    static void choose(Context context, Spec.Distribution d, Spec.Part p, File folder) {
+        String oldMount = mount(context, d, p);
+        record(context, d, p, folder, "");
+        if (oldMount.isEmpty()) return;
+        File side = sidecar(context, d, p);
+        try {
+            java.nio.file.Path boundary = side.getCanonicalFile().toPath();
+            java.util.Properties choices = State.read(context, State.CHOICES);
+            for (String name : choices.stringPropertyNames()) {
+                if (!name.startsWith("part.") || name.endsWith(".mount")) continue;
+                String path = choices.getProperty(name, "");
+                if (path.isEmpty()) continue;
+                java.nio.file.Path selected = new File(path).getCanonicalFile().toPath();
+                if (selected.startsWith(boundary) || boundary.startsWith(selected)) return;
+            }
+        } catch (IOException | SecurityException failure) {
+            Work.warn("cannot check archive sidecar " + side, failure);
+            return;
+        }
+        delete(side);
+        delete(archiveIndex(context, d, p));
     }
 
     static boolean ready(Context context, Spec spec, Spec.Distribution d) {
@@ -467,7 +538,7 @@ final class Install {
             for (ArchivePart r : result) if (plan.part.fixed == r.part.fixed &&
                 (plan.part.fixed ? plan.part.folder.equals(r.part.folder) : r.root.equals(plan.root))) { into = r; break; }
             if (into == null) { result.add(plan); continue; }
-            if (into.part.fixed && into.part.optional && !plan.part.optional) {
+            if (into.part.optional && !plan.part.optional) {
                 int index = result.indexOf(into);
                 result.set(index, plan);
                 ArchivePart previous = into;
@@ -491,11 +562,12 @@ final class Install {
         return result;
     }
 
-    /** An optional fixed part sharing its destination with a required part is an addition. */
+    /** An optional part sharing its destination with a required part is an addition. */
     static boolean additive(Spec.Distribution d, Spec.Part p) {
-        if (!p.fixed || !p.optional) return false;
+        if (!p.optional) return false;
         for (Spec.Part other : d.parts)
-            if (other.fixed && !other.optional && p.folder.equals(other.folder)) return true;
+            if (other.fixed == p.fixed && !other.optional && p.folder.equals(other.folder)
+                    && p.folderGroup.equals(other.folderGroup)) return true;
         return false;
     }
 
@@ -505,29 +577,41 @@ final class Install {
     }
 
     static boolean mountable(ArchivePart plan) {
-        if (!plan.part.mount || additive(plan)) return false;   /* an addition alone is no game */
+        if (!plan.part.mount) return false;
         for (ArchivePart other : plan.also)
             if (other.distribution != plan.distribution || !other.root.equals(plan.root) ||
                 !other.part.folder.equals(plan.part.folder)) return false;
         return true;
     }
 
-    /** One import's targets, each its own: a non-fixed part whose folder another part of the same
-     *  import already takes gets the next free name beside it ("game-2"). */
+    /** Additions follow their base. Other non-fixed parts sharing a target get the
+     *  next free name beside it ("game-2"). */
     static List<File> distinct(List<ArchivePart> plans, List<File> targets) {
         List<File> result = new ArrayList<>();
         HashSet<String> taken = new HashSet<>();
         for (int i = 0; i < targets.size(); ++i) {
             File target = targets.get(i);
-            if (!plans.get(i).part.fixed && taken.contains(target.getAbsolutePath())) {
+            if (!plans.get(i).part.fixed && taken.contains(target.getAbsolutePath()) && !additive(plans.get(i))) {
                 File parent = target.getParentFile();
                 String name = target.getName();
                 int n = 2;
                 do target = new File(parent, name + "-" + n++);
                 while (target.exists() || taken.contains(target.getAbsolutePath()));
             }
-            taken.add(target.getAbsolutePath());
+            if (!additive(plans.get(i))) taken.add(target.getAbsolutePath());
             result.add(target);
+        }
+        for (int i = 0; i < plans.size(); ++i) if (additive(plans.get(i))) {
+            ArchivePart addition = plans.get(i);
+            for (int j = 0; j < plans.size(); ++j) {
+                ArchivePart base = plans.get(j);
+                if (addition.distribution == base.distribution && !base.part.optional &&
+                        addition.part.fixed == base.part.fixed && addition.part.folder.equals(base.part.folder) &&
+                        addition.part.folderGroup.equals(base.part.folderGroup)) {
+                    result.set(i, result.get(j));
+                    break;
+                }
+            }
         }
         return result;
     }
@@ -728,6 +812,19 @@ final class Install {
 
         @Override void work() throws IOException {
             try {
+                java.util.Map<String,File> planned = new java.util.HashMap<>();
+                for (int i = 0; i < plans.size(); ++i) for (ArchivePart served : plans.get(i).served())
+                    planned.put(served.part.id, targets.get(i));
+                for (int i = 0; i < plans.size(); ++i) {
+                    File target = targets.get(i);
+                    if (additive(plans.get(i)) && target.exists() && !target.canWrite())
+                        throw new Failure(Failure.READ_ONLY, target.getPath());
+                    for (ArchivePart served : plans.get(i).served()) {
+                        String problem = context == null ? null : PortHooks.of(context).installationProblem(context,
+                            served.distribution.id, served.part.id, target, planned);
+                        if (problem != null) throw new IOException(problem);
+                    }
+                }
                 for (int i = 0; i < plans.size(); ++i) {
                     if (containsTarget(targets, i, targets.get(i))) continue;
                     List<ArchivePart> group = new ArrayList<>();
@@ -743,15 +840,12 @@ final class Install {
             long bytes = 0;
             boolean add = true;
             for (ArchivePart plan : group) {
-                for (ArchivePart served : plan.served()) {
-                    String problem = context != null ? PortHooks.of(context).installationProblem(context, served.distribution.id, served.part.id, target) : null;
-                    if (problem != null) throw new IOException(problem);
-                }
                 bytes += plan.size;
-                add &= additive(plan);
+                add &= additive(plan) || onlyAddons(plan.distribution, plan.part, target);
             }
             long free = Storage.free(target.getParentFile()), required = bytes + (64L << 20);
             if (free < required) throw new Failure(Failure.FULL, null, required, free);
+            if (add && target.exists() && !target.canWrite()) throw new Failure(Failure.READ_ONLY, target.getPath());
             File staged = staging(target);
             try {
                 protectStaging(staged);
@@ -784,12 +878,12 @@ final class Install {
                     ++itemsDone;
                 }
                 check();
-                for (ArchivePart plan : group) for (ArchivePart served : plan.served()) {
-                    String stagedProblem = context != null ? PortHooks.of(context).installationProblem(context,
-                        served.distribution.id, served.part.id, staged) : null;
-                    if (stagedProblem != null) throw new IOException(stagedProblem);
-                }
-                if (add) add(staged, target); else commit(staged, target);
+                if (add) {
+                    File durable = new File(target.getPath() + MOVEADD);
+                    if (durable.exists() || !staged.renameTo(durable))
+                        throw new Failure(Failure.READ_ONLY, durable.getPath());
+                    add(durable, target);
+                } else commit(staged, target);
             } catch (IOException | RuntimeException failure) {
                 delete(staged);
                 throw failure;

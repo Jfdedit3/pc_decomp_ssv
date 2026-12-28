@@ -15,6 +15,10 @@ public interface PortHooks {
     default void applyOption(Context context, String key, String value) throws IOException { }
     /** Game-specific tools below the launch card, e.g. Crashday's Workshop. */
     default void addLauncherActions(android.app.Activity activity, android.widget.LinearLayout parent) { }
+    /** Hide dependent rows without changing the saved options. */
+    default boolean optionVisible(Context context, String key) { return true; }
+    /** Show values beside titles and move help into the picker in this section. */
+    default boolean compactChoices(String section) { return false; }
     /** A reason an optional choice cannot be used yet; null when its files are available. */
     default String optionProblem(Context context, String key, String value) { return null; }
     /** The text of a value; a game can add what the value means on this phone (a size in pixels). */
@@ -34,6 +38,9 @@ public interface PortHooks {
 
     /** Refuses an incompatible installation destination before any files are changed; null accepts it. */
     default String installationProblem(Context context, String distribution, String part, File folder) { return null; }
+    default String installationProblem(Context context, String distribution, String part, File folder, java.util.Map<String,File> planned) {
+        return installationProblem(context, distribution, part, folder);
+    }
 
     /** Full original-input verification, on an import/selection worker before the new folder is
      * committed. A game can hash its small EXE/DLL here; this never runs on the UI thread. */
@@ -58,6 +65,10 @@ public interface PortHooks {
 
     /** Adds the game's own extras to the intent that starts a distribution. */
     default void prepare(Context context, String distribution, Intent intent) { }
+
+    /** A writable cache outside a read-only game installation; null uses the shared policy. */
+    default File textureCacheRoot(Context context, String distribution, File game) { return null; }
+    default File textureCacheReadRoot(Context context, String distribution, File game, File cache) { return cache; }
 
     /** Libraries this build carries packed (its assets) instead of in nativeLibraryDir, named as
      *  port.json's renderer "libraries" name them: they count as present, and the game installs

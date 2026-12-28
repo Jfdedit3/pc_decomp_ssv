@@ -60,6 +60,7 @@ static int swap_begin(d3d_device *d)
         return 0;
     }
     d3d_surface *other = depth_feedback_for(d, s);
+    if (!other) return 0;
     GLuint old = z->gl;
     z->gl = other->gl;
     other->gl = old;

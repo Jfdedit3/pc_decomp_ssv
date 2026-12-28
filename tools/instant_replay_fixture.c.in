@@ -1,0 +1,338 @@
+/* Single-threaded x64 fixture for test_instant_replay.py. No Android SDK,
+ * MSVC runtime, guest installation, external files or application globals. */
+#include <stdint.h>
+#include <stddef.h>
+
+int _fltused;
+void *memcpy(void *d, const void *s, size_t n) {
+    for (size_t i=0; i<n; ++i) ((volatile unsigned char*)d)[i]=((const volatile unsigned char*)s)[i];
+    return d;
+}
+void *memset(void *d, int c, size_t n) {
+    for (size_t i=0; i<n; ++i) ((volatile unsigned char*)d)[i]=(unsigned char)c;
+    return d;
+}
+#define fabsf __builtin_fabsf
+#define floorf __builtin_floorf
+#define isfinite __builtin_isfinite
+#define lrintf(x) ((long)__builtin_nearbyintf(x))
+#define lrint(x) ((long)__builtin_nearbyint(x))
+#define atan2(y,x) (__builtin_trap(), 0.0) /* No D-pad in this test. */
+static float fmaxf(float a,float b) { return a>b ? a:b; }
+static float fminf(float a,float b) { return a<b ? a:b; }
+
+@PAD@
+
+static unsigned failure, group;
+#define CHECK(b) do { if (!(b) && !failure) failure = (group<<16) | __LINE__; } while (0)
+#define CASE(name) do { ++group; reset(); } while (0)
+
+enum {
+    WORLD=0x10000, SESSION=0x11000, LOGIC=0x12000, PHASE=0x13000, OVERLAY=0x14000,
+    RENDERER=0x15000, HUD=0x16000, BLOCK=0x17000, ICON=0x18000, DRIVER=0x19000,
+    OWNER=0x20000, CAMERA=0x21000, INPUT=0x22000, OUTPUT=0x23000,
+    HISTORY=0x24000, REPLAY=0x25000, SHOT=0x26000, CAR=0x27000, PLAYER=0x28000,
+    ACTIONS=0x29000, PAD_ID=0x2a000, DEVICE=0x30000, INPUT_MAP=0x40000,
+    BINDING=INPUT_MAP+38*20, JOY=DEVICE+0xcf94, STACK=0x80000,
+    GUEST_USER_TOP=0x1000000
+};
+static unsigned char ram[GUEST_USER_TOP];
+static uint32_t eax, ebx, ecx, edx, esi, edi, ebp, esp;
+#define g_ecx ecx
+#define ARG(i) MEM32(esp+4u+4u*(i))
+#define ADDR(x) (ram+(uint32_t)(x))
+#define MEM8(x) (*ADDR(x))
+#define MEM32(x) (*(uint32_t*)(void*)ADDR(x))
+#define MEMF(x) (*(float*)(void*)ADDR(x))
+static int net, online, readonly, missing;
+static uint64_t now;
+static float wide;
+static int screen_w, screen_h;
+static int void_vm_readable(uint32_t a, size_t len) {
+    return a>=0x10000 && a<sizeof ram && len<=sizeof ram-a;
+}
+static int void_vm_writable(uint32_t a, size_t len) {
+    return !readonly && void_vm_readable(a,len);
+}
+static uint64_t void_monotonic_ns(void) { return now; }
+#define void_log(...) ((void)0)
+float ss_view_wider(void) { return wide; }
+int void_net_session_active(void) { return net; }
+int ss_online_active(void) { return online; }
+int ss_split_state(void) { return 0; }
+void ss_brake_update(uint32_t world,int driving,int log) {}
+void void_input_screen_size(int *w,int *h) { *w=1280; *h=720; }
+int void_android_display_size(int *w,int *h) { *w=screen_w; *h=screen_h; return 1; }
+
+typedef int pthread_mutex_t;
+#define PTHREAD_MUTEX_INITIALIZER 0
+static void pthread_mutex_lock(int *p) { CHECK(!*p); *p=1; }
+static void pthread_mutex_unlock(int *p) { CHECK(*p); *p=0; }
+#define JNIEXPORT
+#define JNICALL
+typedef int jint, jsize;
+typedef float jfloat, *jfloatArray;
+typedef void *jclass;
+typedef const struct jni_ops *JNIEnv;
+struct jni_ops {
+    jsize (*GetArrayLength)(JNIEnv*,jfloatArray);
+    void (*SetFloatArrayRegion)(JNIEnv*,jfloatArray,jsize,jsize,const jfloat*);
+};
+static jsize array_length(JNIEnv *e,jfloatArray a) { return 35; }
+static void array_set(JNIEnv *e,jfloatArray a,jsize off,jsize n,const jfloat *s) {
+    CHECK(off==0 && n==35);
+    if (!off && n==35) memcpy(a,s,n*sizeof *s);
+}
+static const struct jni_ops ops={array_length,array_set};
+static JNIEnv env=&ops;
+
+@RACE@
+
+/* Register model. The two float comparisons used by the button and camera
+ * paths are ordered, with finite operands. The guest uses callee cleanup. */
+typedef union { uint32_t u32[4]; uint64_t u64[2]; float f32[4]; } xmm_t;
+static xmm_t _xmm[3];
+static float fp;
+static float sse_f32(uint32_t x) { union {uint32_t u; float f;} v={x}; return v.f; }
+#define fp_push(x) (fp=(x))
+#define fp_pop() fp
+#define PUSH32(s,v) do { uint32_t tmp_=(v); (s)-=4; MEM32(s)=tmp_; } while (0)
+#define POP32_VAL(s) ((s)+=4, MEM32((s)-4))
+#define RECOMP_REGS_LOCALS
+#define RECOMP_ENTER(addr) CHECK(!lock)
+#define RECOMP_FLAGS_OUT()
+#define RECOMP_REGS_OUT()
+#define RECOMP_FLAGS_IN()
+#define RECOMP_BACKEDGE()
+#define RECOMP_CALL(name) do { PUSH32(esp,0); name(); } while (0)
+#define RECOMP_ICALL(addr) dispatch(addr)
+#define FK_NARROW(a,b) (a)
+enum { FK_NONE, FK_ADD, FK_TEST, FK_CMP, FK_EFLAGS, CC_E, CC_BE, CC_NE };
+#define CMP_B(a,b) ((a)<(b))
+#define CMP_BE(a,b) ((a)<=(b))
+#define CMP_NE(a,b) ((a)!=(b))
+#define CMP_EQ(a,b) ((a)==(b))
+#define CMP_GE(a,b) ((int32_t)(a)>=(int32_t)(b))
+#define CMP_L(a,b) ((int32_t)(a)<(int32_t)(b))
+#define TEST_Z(a,b) (((a)&(b))==0)
+#define LO8(a) ((uint8_t)(a))
+#define SET_LO8(a,v) ((a)=((a)&0xffffff00u)|(uint8_t)(v))
+#define SSE_COMI(a,b) ((a)<(b)?1u:(a)==(b)?64u:0u)
+static int recomp_cond(unsigned k, uint32_t a,uint32_t b,unsigned cc) {
+    if (cc==CC_BE && k==FK_EFLAGS) return (a&65)!=0;
+    if (cc==CC_E && k==FK_ADD) return a+b==0;
+    __builtin_trap();
+}
+#define recomp_cond_cf(k,a,b,c,f) CMP_NE(a,b)
+static uint64_t lift32_imul(uint32_t a,uint32_t b,uint32_t bits,uint32_t *ov) {
+    int64_t p=(int64_t)(int32_t)a*(int32_t)b;
+    *ov=(p!=(int32_t)p);
+    return (uint64_t)p;
+}
+#define sub_00A12420() __builtin_trap()
+#define sub_004D6000() __builtin_trap()
+@INPUT@
+
+/* The actual playback engine and the recording store are leaves. Check the
+ * receiver, arguments and input byte at the game's first playback call. */
+static int lookups, starts, ticks;
+static void sub_00A7FAF0(void) {
+    CHECK(ecx==HISTORY && ARG(0)==OWNER+0x5e0 && ARG(1)==7);
+    ++lookups;
+    eax=missing ? 0 : REPLAY;
+    esp+=12;
+}
+static void sub_00A9B9C0(void) {
+    CHECK(ecx==SHOT && ARG(0)==0x1234 && ARG(1)==11);
+    CHECK(MEM8(INPUT+0x26a)==1 && MEM8(CAMERA+0x24)==1);
+    ++starts;
+    esp+=12;
+}
+static void sub_00A98D30(void) { CHECK(ecx==OWNER); esp+=16; }
+static void sub_00A9BC20(void) { CHECK(ecx==SHOT); ++ticks; eax=0; esp+=8; }
+static void sub_00A9B6A0(void) { CHECK(ecx==SHOT); eax=0; esp+=8; }
+
+@CAMERA@
+
+static void dispatch(uint32_t addr) {
+    PUSH32(esp,0);
+    if (addr==0x40ed50) {
+        CHECK(ecx==DEVICE && ARG(0)==PAD_ID && ARG(1)==ACTIONS+0x58);
+        sub_0040ED50();
+    } else if (addr==0xab2d30) {
+        CHECK(ecx==CAMERA && ARG(0)==INPUT && ARG(1)==OUTPUT);
+        CHECK(!MEM8(OUTPUT+0x57c) && !MEM8(OUTPUT+0x57e));
+        sub_00AB2D30();
+    } else __builtin_trap();
+}
+
+/* G374 reads the original per-device action. G37 copies that boolean to
+ * the local player's camera input. History is previous, current. */
+static void buttons(uint16_t prev, uint16_t cur, int held) {
+    uint32_t _flag_a, _flag_b, _flag_k, _cf;
+    ss_pad_dijoystate((ss_pad_source){.buttons=prev}, ADDR(JOY+0x294));
+    ss_pad_dijoystate((ss_pad_source){.buttons=cur}, ADDR(JOY+0x294+0x110));
+    esi=PLAYER; edi=DEVICE; ebp=MEM32(WORLD+0x138)+8;
+@READ@
+    CHECK(esp==STACK && MEM32(CAR+0x28)==(uint32_t)held);
+    eax=MEM32(WORLD+0x138)+8; ebx=0; esi=INPUT;
+@COPY@
+    CHECK(MEM8(INPUT+0x26a)==held);
+}
+
+/* G370 resets the previous frame's result before calling vtable slot +C.
+ * A pre-call visibility check against output+57C would reject every tap. */
+static void frame(void) {
+    uint8_t before=MEM8(INPUT+0x26a);
+    ebx=0; edi=MEM32(WORLD+0x30); esi=OWNER; ebp=INPUT;
+@CLEAR@
+@DISPATCH@
+    CHECK(!lock && esp==STACK && esi==OWNER && edi==OUTPUT && ebp==INPUT);
+    CHECK(MEM8(INPUT+0x26a)==before);
+    CHECK(MEM8(INPUT+0x269)==0xad && MEM8(INPUT+0x26b)==0xbc);
+}
+static float report[35];
+static uint32_t publish(int scene) {
+    ss_race_publish(scene,MEM32(PHASE),0);
+    memset(report,0xff,sizeof report);
+    Java_org_splitsecond_port_GameActivity_nativeRaceState(&env,0,report);
+    CHECK(!lock && report[30]==(float)replay_token);
+    CHECK(replay_token<=0xffffff);
+    if (!replay_token) CHECK(!report[31] && !report[32] && !report[33] && !report[34]);
+    return replay_token;
+}
+static void tap(uint32_t token) {
+    Java_org_splitsecond_port_DrivingControls_nativeInstantReplay(&env,0,(jint)token);
+    CHECK(!lock);
+}
+
+static void reset(void) {
+    now=1000000000;
+    net=online=readonly=missing=0;
+    starts=lookups=ticks=0;
+    wide=1; screen_w=1280; screen_h=720;
+    memset(ADDR(WORLD),0,0x50000-WORLD);
+    esp=STACK;
+    MEM32(0xd5a1c8)=WORLD; MEM32(WORLD+0x14)=SESSION;
+    MEM32(WORLD+0xe4)=LOGIC; MEM32(WORLD+0x30)=OUTPUT;
+    MEM32(WORLD+0x134)=DRIVER; MEM32(WORLD+0x138)=CAR;
+    MEM32(SESSION+0x9c)=1;
+    MEM32(LOGIC)=0xba9a8c; MEM32(LOGIC+0x10)=2; MEM32(LOGIC+0x2c)=PHASE;
+    MEM32(PHASE)=0xbaa08c;
+    MEM32(0xd5a170)=OVERLAY; MEM32(OVERLAY+8)=1;
+    MEM32(0xd5a1c4)=RENDERER; MEM32(RENDERER+0x2c)=HUD;
+    MEM8(HUD+4)=1; MEM8(HUD+0x288)=1; MEM32(HUD+0x134)=BLOCK;
+    MEM32(BLOCK)=0xbd1d3c; MEM32(BLOCK+0x24)=ICON; MEM32(ICON)=0xbd2818;
+    MEM8(ICON+8)=1; MEM8(ICON+9)=1;
+    MEM32(OWNER+4)=HISTORY; MEM32(OWNER+0x54)=CAMERA; MEM32(OWNER+0x628)=7;
+    MEM32(CAMERA)=0xc5eda4; MEM32(CAMERA+4)=OWNER;
+    MEM32(CAMERA+0x20)=0x1234; MEMF(CAMERA+0x2c)=4;
+    MEM32(REPLAY+0x110)=SHOT;
+    MEMF(INPUT+8)=1.f/30; MEM8(INPUT+0x269)=0xad; MEM8(INPUT+0x26b)=0xbc;
+    MEM32(DEVICE)=0xba291c; MEM32(DEVICE+0xcf6c)=1; MEM32(DEVICE+0xcf70)=INPUT_MAP;
+    MEM32(DEVICE+0xe770)=1; MEM32(DEVICE+0xe774)=0;
+    MEM8(JOY+0x558)=MEM8(JOY+0x559)=1;
+    MEM32(PLAYER+8)=PAD_ID; MEM32(PLAYER+0xc)=ACTIONS;
+    MEM32(PAD_ID)=MEM32(INPUT_MAP+0x564)=2;
+    MEM8(INPUT_MAP+0x56c)=1;
+@CONSTANTS@
+    for (unsigned v=0; v<3; ++v) {
+        ecx=PLAYER;
+        PUSH32(esp,v); PUSH32(esp,0);
+        RECOMP_CALL(sub_00ABB260);
+        CHECK(esp==STACK && MEM32(ACTIONS+0x58)==0x33);
+    }
+    CHECK(publish(0)==0);
+}
+static uint32_t offer(void) {
+    frame();
+    CHECK(!lookups && !starts && !ticks && MEM8(OUTPUT+0x57c)==1 && !MEM8(OUTPUT+0x57e));
+    uint32_t token=publish(9);
+    CHECK(token);
+    return token;
+}
+static void idle(void) {
+    frame();
+    CHECK(!lookups && !starts && !ticks && !MEM8(CAMERA+0x24));
+}
+static void played(void) {
+    frame();
+    CHECK(lookups==1 && starts==1 && ticks==1);
+    CHECK(MEM8(CAMERA+0x24)==1 && !MEM8(OUTPUT+0x57e));
+    CHECK(!publish(9));
+    frame();
+    CHECK(lookups==1 && starts==1 && ticks==2);
+    CHECK(MEM8(OUTPUT+0x57e)==1 && MEM8(OUTPUT+0x588)==1 && !publish(9));
+}
+static void geometry(float xscale,float yscale) {
+    CHECK(fabsf(report[31]-(.5f+4.f/1280*xscale))<.00001f);
+    CHECK(fabsf(report[32]-(.5f+(111.f/720-.5f)*yscale))<.00001f);
+    CHECK(fabsf(report[33]-170.f/1280*xscale)<.00001f);
+    CHECK(fabsf(report[34]-42.f/720*yscale)<.00001f);
+}
+
+int main(void) {
+    uint32_t t, next;
+    CASE("no request");
+    CHECK(!publish(9)); t=offer(); idle(); CHECK(publish(9)==t);
+    CASE("HUD geometry, widescreen and display bars");
+    t=offer(); geometry(1,1);
+    wide=1.25f; CHECK(publish(9)==t); geometry(.8f,1);
+    wide=1; screen_w=1600; CHECK(publish(9)==t); geometry(.8f,1);
+    screen_w=1280; screen_h=900; CHECK(publish(9)==t); geometry(1,.8f);
+    CASE("single tap with HUD state 1");
+    tap(offer()); played();
+    CASE("wreck with HUD state 0 and AI driver");
+    MEM32(OVERLAY+8)=0; MEM8(DRIVER+16)=1;
+    t=offer(); CHECK(report[29]==1); tap(t); played();
+    CASE("repeat taps, one playback");
+    t=offer(); tap(t); tap(t); tap(t); played(); tap(t); frame();
+    CHECK(starts==1 && !MEM8(OUTPUT+0x588));
+    CASE("cancel before camera");
+    t=offer(); tap(t); tap(0); idle(); idle();
+    CASE("expired request, repeats do not extend it");
+    t=offer(); tap(t); now+=240000000; tap(t); now+=10000001; idle(); idle();
+    CASE("last accepted nanosecond");
+    tap(offer()); now+=250000000; played();
+    CASE("old token after icon hidden and reshown");
+    t=offer(); tap(t); MEM8(ICON+8)=0; CHECK(!publish(9));
+    MEM8(ICON+8)=1; next=publish(9); CHECK(next && next!=t);
+    tap(t); idle(); tap(next); played();
+    CASE("same camera reused for another wreck");
+    t=offer(); tap(t); MEMF(CAMERA+0x28)=0; idle();
+    next=publish(9); CHECK(next && next!=t); tap(t); idle(); tap(next); played();
+    CASE("camera timed out");
+    t=offer(); MEMF(CAMERA+0x28)=3.95f; idle(); CHECK(!publish(9));
+    tap(t); idle(); idle(); CHECK(MEM8(CAMERA+0x18));
+    CASE("pause between tap and camera");
+    for (int p=2;p<=5;++p) {
+        reset(); t=offer(); tap(t); MEM32(OVERLAY+8)=p; idle(); CHECK(!publish(9));
+        MEM32(OVERLAY+8)=1; tap(t); idle();
+    }
+    CASE("pause scene invalidates pending tap");
+    t=offer(); tap(t); CHECK(!publish(7)); CHECK(publish(9)!=t); idle();
+    CASE("countdown before camera");
+    tap(offer()); MEM32(PHASE)=0xbaa0c4; idle(); CHECK(!publish(9));
+    CASE("icon vanished before camera");
+    tap(offer()); MEM8(ICON+9)=0; idle(); CHECK(!publish(9));
+    CASE("split and online sessions");
+    t=offer(); tap(t); MEM32(SESSION+0x9c)=2; idle(); CHECK(!publish(9));
+    MEM32(SESSION+0x9c)=1; net=1; CHECK(!publish(9));
+    net=0; online=1; CHECK(!publish(9)); online=0; idle();
+    CASE("network game with one local driver and no peer traffic");
+    tap(offer()); MEM32(SESSION)=6; idle(); CHECK(!publish(9));
+    MEM32(SESSION)=7; idle(); CHECK(!publish(9)); MEM32(SESSION)=0;
+    CASE("unwritable input");
+    tap(offer()); readonly=1; idle(); readonly=0; idle();
+    CASE("no saved shot available");
+    tap(offer()); missing=1; frame(); CHECK(lookups==1 && !starts && MEM8(CAMERA+0x18));
+    CHECK(!publish(9)); frame(); CHECK(lookups==1 && !starts);
+    CASE("real pad, wrong button and rising edge");
+    t=offer(); buttons(0x200,0x200,0); idle(); buttons(0,0x100,0); idle();
+    buttons(0x100,0,0); idle(); CHECK(publish(9)==t);
+    CASE("held LB without tap");
+    offer(); buttons(0x100,0x100,1); played(); CHECK(MEM8(INPUT+0x26a)==1);
+    CASE("simultaneous LB and tap preserve pad input");
+    tap(offer()); buttons(0x100,0x100,1); played(); CHECK(MEM8(INPUT+0x26a)==1);
+    return (int)failure;
+}

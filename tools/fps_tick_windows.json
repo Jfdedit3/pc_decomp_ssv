@@ -1,0 +1,9 @@
+{
+  "provenance": "Numeric scheduler windows from the supplied slow-motion log, as cited in i04/REPORT.md. Within these steady windows each grant is uniquely determined by the mandatory minimum and the total. Per-picture wall intervals were not recorded.",
+  "windows": [
+    {"source_line": 3410, "wall_seconds": 1.033, "frames": 31, "grant_per_frame": 2, "final_per_frame": 1, "slow": true},
+    {"source_line": 3412, "wall_seconds": 1.000, "frames": 30, "grant_per_frame": 2, "final_per_frame": 1, "slow": true},
+    {"source_line": 3897, "wall_seconds": 1.001, "frames": 60, "grant_per_frame": 1, "final_per_frame": 1, "slow": false},
+    {"source_line": 5041, "wall_seconds": 1.033, "frames": 31, "grant_per_frame": 2, "final_per_frame": 1, "slow": true}
+  ]
+}

@@ -11,6 +11,25 @@ TARGETS = (0x10055C82, 0x100573D7, 0x1004F180, 0x1006C4AC, 0x10081C3F)
 SCALAR_TARGETS = TARGETS[:4]
 
 
+def check_generated(sources):
+    """Reject a stale or partially applied adapter before even a cached build."""
+    expected = {0x1004F180: 52, 0x10055C82: 6, 0x100573D7: 17, 0x1006C4AC: 1}
+    sources = list(sources)
+    if not sources:
+        return
+    found = {}
+    for source in sources:
+        for match in re.finditer(r'^void sub_([0-9A-F]{8})\(void\) \{.*?^\}', source.read_text(), re.M | re.S):
+            address = int(match[1], 16)
+            if address in expected:
+                serials = re.findall(r'/\* SS_DSP_REGION serial=(\d+) branch=0x[0-9A-F]+ \*/', match[0])
+                if address in found or serials != [str(i) for i in range(expected[address])]:
+                    raise ValueError(f'FMOD {address:08X}: missing/duplicate native DSP regions; regenerate with the current scalar adapter')
+                found[address] = len(serials)
+    if found != expected:
+        raise ValueError(f'FMOD native DSP coverage differs: {found}, expected {expected}; regenerate FMOD')
+
+
 def scalar_region(lines, function, serial):
     stack = [f'_ss_s{i}' for i in range(8)]
     shadows = [f'_ss_i{i}' for i in range(8)]
@@ -18,6 +37,7 @@ def scalar_region(lines, function, serial):
     native, fallback = [], []
     delta, counter, operations = 0, 0, 0
     min_delta = max_delta = 0
+    tag_ops = []
     before_flush = ''
     prefix = f'SS_DSP_{function:08X}_{serial}'
 
@@ -25,12 +45,39 @@ def scalar_region(lines, function, serial):
         return re.sub(r'_st\[(\d)\]', lambda m: stack[int(m[1])], expr)
 
     def flush():
-        move = ('fp_push(0.0); ' * delta) if delta >= 0 else ('fp_pop(); ' * -delta)
+        # A balanced region can still empty a caller slot after a masked overflow.
+        tags, corrections, depth = {}, [], 0
+        for push in tag_ops:
+            if push:
+                depth += 1
+            slot = -depth & 7
+            old = tags.get(slot)
+            if old is None:
+                empty = f'((g_fpu_tw >> (2 * ((_ss_top + {slot}) & 7))) & 3) == 3'
+                corrections.append(f'-!({empty})' if push else f'+({empty})')
+            elif (push and old != 3) or (not push and old == 3):
+                corrections.append('-1' if push else '+1')
+            tags[slot] = 0 if push else 3
+            if not push:
+                depth -= 1
+        mask = sum(3 << (2 * slot) for slot in tags)
+        bits = sum(tag << (2 * slot) for slot, tag in tags.items())
+        move = ''
+        if tag_ops:
+            move = ('{ unsigned _ss_top = (g_fpu_top_bias - (unsigned)_fp_top) & 7;\n'
+                    'int _ss_adjust = 0' + ''.join(corrections) + ';\n'
+                    f'unsigned _ss_mask = {mask}u, _ss_bits = {bits}u;\n'
+                    '_ss_mask = ((_ss_mask << (2 * _ss_top)) | (_ss_mask >> (16 - 2 * _ss_top))) & 65535u;\n'
+                    '_ss_bits = ((_ss_bits << (2 * _ss_top)) | (_ss_bits >> (16 - 2 * _ss_top))) & 65535u;\n'
+                    'g_fpu_tw = (g_fpu_tw & ~_ss_mask) | _ss_bits;\n'
+                    f'_fp_top += {delta} + _ss_adjust; g_fpu_top_bias = (g_fpu_top_bias + _ss_adjust) & 7;\n'
+                    + ('lift32_clear_c1();\n' if any(tag_ops) else '') + '    }\n'
+                    f'#ifdef RECOMP_X87_WINDOW\ng_fp_sp -= {delta};\n#endif\n')
         writes=[]
         for i in range(8):
             if delta or stack[i]!=f'_ss_s{i}':writes.append(f'_st[{i}] = {stack[i]};')
             if delta or shadows[i]!=f'_ss_i{i}':writes.append(f'g_st_i64[{i}] = {shadows[i]};')
-        return f'\n#ifdef RECOMP_X87_WINDOW\n{move}\n#else\n_fp_top += {delta};\n#endif\n' + ' '.join(writes)
+        return '\n' + move + ' '.join(writes)
 
     def temp(expr, label, ctype='double'):
         nonlocal counter
@@ -43,25 +90,38 @@ def scalar_region(lines, function, serial):
     def pop():
         nonlocal stack, shadows, delta
         value = stack[0]
-        stack = stack[1:] + ['0.0']
-        shadows = shadows[1:] + ['0']
+        stack = stack[1:] + [value]
+        shadows = shadows[1:] + [shadows[0]]
+        tag_ops.append(False)
         delta -= 1
         return value
 
     for line in lines:
         before_flush = flush()
-        code = line.split(' /*')[0].strip()
+        code = re.sub(r'/\*.*?\*/', '', line).strip()
         match = re.search(r'/\* 0x([0-9A-F]{8}):', line)
         address = int(match[1], 16) if match else function
         label = (f'{prefix}_F{len(fallback)}', address)
         # Native memory writes occur at their original instruction. A bailout
         # flushes current virtual state and continues at THIS original line.
         fallback.append(label[0] + ':;\n' + line)
-        if m := re.fullmatch(r'fp_push\((.*)\);', code):
+        invalidation = re.fullmatch(r'\{ g_st_i64\[(\d)\] = 0;\s*(.*?)\s*\}', code)
+        if invalidation:
+            shadows[int(invalidation[1])] = '0'
+            code = invalidation[2]
+        if m := re.fullmatch(r'\{ double _v = _st\[(\d)\]; int64_t _s = g_st_i64\[\d\]; fp_push\(_v\); g_st_i64\[0\] = _s; \}', code):
+            i = int(m[1])
+            value, shadow = temp(stack[i], label), shadows[i]
+            stack = [value] + stack[:7]
+            shadows = [shadow] + shadows[:7]
+            delta += 1
+            tag_ops.append(True)
+        elif m := re.fullmatch(r'fp_push\((.*)\);', code):
             value = temp(rewrite(m[1]), label)
             stack = [value] + stack[:7]
             shadows = ['0'] + shadows[:7]
             delta += 1
+            tag_ops.append(True)
         elif m := re.fullmatch(r'fp_xch\((\d)\);', code):
             i = int(m[1]); stack[0], stack[i] = stack[i], stack[0]
             shadows[0], shadows[i] = shadows[i], shadows[0]
@@ -76,6 +136,13 @@ def scalar_region(lines, function, serial):
             i = int(m[1]); stack[i] = temp(f'{stack[i]} {m[2]} ({rewrite(m[3])})', label)
         elif m := re.fullmatch(r'_st\[(\d)\] = -_st\[\d\];', code):
             i = int(m[1]); stack[i] = temp(f'-{stack[i]}', label)
+        elif m := re.fullmatch(r'\{ lift32_shadow_sign\(&g_st_i64\[(\d)\], 0\); _st\[\d\] = -_st\[\d\]; \}', code):
+            i = int(m[1])
+            value = temp(f'-{stack[i]}', label)
+            shadow = f'_ss_shadow{counter}'
+            counter += 1
+            native.append(f'int64_t {shadow} = {shadows[i]}; lift32_shadow_sign(&{shadow}, 0);')
+            stack[i], shadows[i] = value, shadow
         elif m := re.fullmatch(r'\{ (float|double) _v = (\(float\))?(fp_pop\(\)|_st\[0\]); (\*\((?:float|double)\*\)ADDR\(.*\)) = _v; \}', code):
             value = stack[0]
             result = temp(f'({m[1]})({value})', label, m[1])

@@ -1,7 +1,7 @@
 /* What the touch controls of a race need to know about the game: is the start countdown on, would a press of a power
  * play button trigger one now, who drives the player's car, and where the game shows its own power play icons and the
  * power bar under the car. Read once per frame inside Present
- * (the machine is held there), handed to the UI thread as plain numbers. Nothing is written into the game. */
+ * (the machine is held there), handed to the UI thread as plain numbers. Only the camera update consumes a replay tap. */
 #include "host.h"
 #include <jni.h>
 #include <pthread.h>
@@ -15,11 +15,21 @@ extern void ss_brake_update(uint32_t world, int driving, int log); /* ss_brake.c
 #define ICONS 4u
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { uint32_t flags, count, driver; float icon[ICONS][5], bar[2][4]; } state;
+static struct { uint32_t flags, count, driver; float icon[ICONS][5], bar[2][4], replay[4]; } state;
 
 static uint32_t u32(uint32_t address)
 {
     return address && address < GUEST_USER_TOP - 4u && void_vm_readable(address, 4) ? MEM32(address) : 0;
+}
+
+#include "ss_replay.inc"
+
+JNIEXPORT void JNICALL Java_org_splitsecond_port_DrivingControls_nativeInstantReplay(JNIEnv *env, jclass type, jint token)
+{
+    (void)env; (void)type;
+    pthread_mutex_lock(&lock);
+    replay_tap((uint32_t)token);
+    pthread_mutex_unlock(&lock);
 }
 
 /* Which button belongs to a game icon (0055E010): 0, 6, 9, 11 are blue = level 1; 1 to 5, 7, 10, 12 red = level 2;
@@ -155,6 +165,7 @@ void ss_race_publish(int scene, uint32_t logic_state, int often)
     ss_brake_update(world, driving, often);
     pthread_mutex_lock(&lock);
     state.flags = flags | run << RUN_SHIFT;
+    replay_publish(world, scene == 9 && logic_state == 0xBAA08Cu, state.replay);
     state.count = count; state.driver = driver;
     memcpy(state.bar, parts, sizeof parts);
     if (count) memcpy(state.icon, list, count * sizeof list[0]);
@@ -163,13 +174,13 @@ void ss_race_publish(int scene, uint32_t logic_state, int often)
 
 /* Returns the flags with the number of the race above them; icons: [0] = count, then five numbers each: levels, centre
  * and half size as parts of the screen; after the last icon the blue and the red part of the power bar, centre and half
- * size (0 = not on the screen), and 1 if the game drives the player's car. */
+ * size (0 = not on the screen), driver, replay offer serial (0 = hidden) and its centre and half size. */
 JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeRaceState(JNIEnv *env, jclass type, jfloatArray out)
 {
     (void)type;
     extern int void_android_display_size(int *, int *);
     extern void void_input_screen_size(int *, int *);
-    jfloat values[1 + ICONS * 5 + 8 + 1] = {0}, *bars = values + 1 + ICONS * 5;
+    jfloat values[1 + ICONS * 5 + 8 + 1 + 5] = {0}, *bars = values + 1 + ICONS * 5;
     int w = 0, h = 0, sw = 0, sh = 0;
     pthread_mutex_lock(&lock);
     uint32_t flags = state.flags;
@@ -177,6 +188,8 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeRaceState(JN
     memcpy(values + 1, state.icon, state.count * sizeof state.icon[0]);
     memcpy(bars, state.bar, sizeof state.bar);
     bars[8] = (jfloat)state.driver;
+    bars[9] = (jfloat)replay_token;
+    if (replay_token) memcpy(bars + 10, state.replay, sizeof state.replay);
     pthread_mutex_unlock(&lock);
     void_input_screen_size(&w, &h);
     if (w > 0 && h > 0 && void_android_display_size(&sw, &sh)) {   /* bars beside or above the picture, as in nativeUiTouch */
@@ -189,6 +202,10 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeRaceState(JN
         for (float *v = bars; v < bars + 8; v += 4) if (v[2] > 0) {
             v[0] = v[0] * dw + (1 - dw) / 2; v[1] = v[1] * dh + (1 - dh) / 2;
             v[2] *= dw; v[3] *= dh;
+        }
+        if (bars[9]) {
+            bars[10] = bars[10] * dw + (1 - dw) / 2; bars[11] = bars[11] * dh + (1 - dh) / 2;
+            bars[12] *= dw; bars[13] *= dh;
         }
     }
     if (out && (*env)->GetArrayLength(env, out) >= (jsize)(sizeof values / sizeof *values))

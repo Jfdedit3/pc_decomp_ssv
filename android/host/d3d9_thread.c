@@ -831,6 +831,9 @@ static void mirror_init(void *args)
     mirror.auto_depth = a->auto_depth;
     mirror.in_scene = a->in_scene;
     mirror.fbo_dirty = 1;
+    extern void d3d_gl_effect_reset(void);
+    d3d_gl_effect_reset();
+    d3d_shader_retry_scene();
 }
 
 void d3d_rt_device_reset(d3d_device *d)

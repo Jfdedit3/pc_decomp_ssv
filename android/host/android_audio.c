@@ -1,6 +1,7 @@
 /* copied from crashday/android/host/android_audio.c 2026-12-05, adapted for split_second_pc */
 #define _GNU_SOURCE
 #include "host.h"
+#include "ss_audio.h"
 #include <aaudio/AAudio.h>
 #ifdef __ANDROID__
 #include <android/api-level.h>
@@ -633,5 +634,6 @@ void void_audio_start(void)
 
 void void_audio_lifecycle_changed(void)
 {
+    ss_audio_wake();
     audio_wake_control();
 }

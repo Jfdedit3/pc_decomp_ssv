@@ -72,7 +72,7 @@ typedef struct { float need, wide, quiet; int on; } ss_brake_state;
 enum { SS_GRIP, SS_WIDE = 3, SS_START = 6, SS_END, SS_FULL, SS_LEAST, SS_TURN, SS_TURNED, SS_AHEAD, SS_INSIDE, SS_NUMBERS };
 
 /* move: the way since the last frame, nose: where the car points, ahead: where the line goes at the car, height: metres above
- * the line, steer: -1 to 1. level: 1 light, 2 normal, 3 strong. Returns 0 = the gas stays, or 1 + how far the brake goes
+ * the line, steer: -1 to 1. level: 1 light, 2 normal, 3 strong, 4 release gas. Returns 0 = the gas stays, or 1 + how far the brake goes
  * down (1 = only the gas is taken away). */
 static inline float ss_brake_step(ss_brake_state *s, const float number[SS_NUMBERS], const float (*line)[2], int n, float x, float z, float speed,
     const float move[2], const float nose[2], const float ahead[2], float height, float steer, float dt, int level, float corner[2])
@@ -82,17 +82,26 @@ static inline float ss_brake_step(ss_brake_state *s, const float number[SS_NUMBE
     /* slides: sideways already, a drift does the slowing; along: the car goes the way of the line */
     int slides = way > .1f && look > .1f && move[0] * nose[0] + move[1] * nose[1] < (s->on ? .85f : .92f) * way * look;
     int along = way > .1f && line_way > .1f && move[0] * ahead[0] + move[1] * ahead[1] > .5f * way * line_way;
-    if (level > 0 && level < 4 && speed > SS_BRAKE_SLOW && height < 1.5f && !slides && along) {
-        much = number[SS_WIDE + level - 1];
-        need = ss_brake_need(line, n, x, z, speed, number[SS_GRIP + level - 1], corner);
+    if (corner) corner[0] = corner[1] = 0;
+    /* Reject other decks in both directions; keep the tighter jump limit above the road. */
+    if (!(level > 0 && level <= 4 && speed > SS_BRAKE_SLOW && height >= -4 && height < 1.5f && !slides && along)) {
+        *s = (ss_brake_state){0};
+        return 0;
+    }
+    int strength = level == 4 ? 2 : level;
+    float start = level == 4 ? 1 : number[SS_START], end = level == 4 ? .4f : number[SS_END];
+    {
+        much = number[SS_WIDE + strength - 1] * (level == 4 ? .5f : 1);
+        need = ss_brake_need(line, n, x, z, speed, number[SS_GRIP + strength - 1], corner);
         wide = ss_brake_wide(line, n, x, z, speed, move, number[SS_AHEAD]);
     }
     float soft = fminf(dt * 20, 1);                              /* the line is laid anew every few metres and trembles */
     s->need += (need - s->need) * soft;
     s->wide += (wide - s->wide) * soft;
-    if (s->need > number[SS_START] || (much > 0 && s->wide > much)) { s->on = 1; s->quiet = 0; }
-    else if (s->on && s->need < number[SS_END] && s->wide < much * .8f + (much > 0 ? 0 : 1e9f) && (s->quiet += dt) > .05f) s->on = 0;
+    if (s->need > start || (much > 0 && s->wide > much)) { s->on = 1; s->quiet = 0; }
+    else if (s->on && s->need < end && s->wide < much * .8f + (much > 0 ? 0 : 1e9f) && (s->quiet += dt) > .05f) s->on = 0;
     if (!s->on) return 0;
+    if (level == 4) return 1;                               /* release only, including while running wide */
     float keep = fmaxf(0, fminf(1, (number[SS_TURNED] - fabsf(steer)) / (number[SS_TURNED] - number[SS_TURN])));
     float before = s->need > number[SS_END] ? fmaxf(number[SS_LEAST], s->need / number[SS_FULL]) * keep : 0;
     return 1 + fminf(1, fmaxf(before, much > 0 && s->wide > much ? number[SS_INSIDE] : 0));

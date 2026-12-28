@@ -45,6 +45,7 @@ final class OptionActions {
         boolean tilt = immersive && activity.immersiveSteering == DrivingControls.IMMERSIVE_TILT && activity.drivingControls.hasTiltSensor();
         switch (row.key) {
             case "immersive_steering": case "brake_help": return immersive;
+            case "shadow_softness": case "shadow_distance": return activity.graphicsQuality != 0;
             case "level_horizon": return tilt;
             case "tilt_sensitivity": case "tilt_dead_zone": return tilt || !immersive;
             case "driving_enabled": case "power_icon_tap": case "steering_mode": case "tilt_calibrate": case "steering_dead_zone": case "edit_driving_buttons":
@@ -90,6 +91,14 @@ final class OptionActions {
             /* GameActivity keeps these two for its next start; the launcher's table has to agree. */
             case "graphics_quality": activity.changeGraphicsQuality(direction); store(row.key, Integer.toString(activity.graphicsQuality)); break;
             case "aspect": activity.changeAspect(direction); store(row.key, LauncherHooks.ASPECTS[activity.aspectMode]); break;
+            case "power_cheat": case "game_speed": case "ai_full_power_bar": case "unlock_all_content":
+                store(row.key, row.next(PortOptions.value(activity, row.key), direction));
+                activity.applyCheats(); break;
+            case "slow_motion_60": store(row.key, row.next(PortOptions.value(activity, row.key), direction)); GameActivity.nativeSlowMotion60("1".equals(PortOptions.value(activity, row.key))); break;
+            case "anisotropy":
+            case "aa": case "sharpen":
+            case "motion_blur": case "vignette": case "screen_gradient": case "lens_flare": case "explosion_shake":
+                store(row.key, row.next(PortOptions.value(activity, row.key), direction)); activity.applyPictureOption(row.key); break;
             case "render_scale": store(row.key, row.next(PortOptions.value(activity, row.key), direction)); GameActivity.nativeRenderScale(activity.percent(row.key)); break;
             case "field_of_view": store(row.key, row.next(PortOptions.value(activity, row.key), direction)); activity.applyFieldOfView(); break;
             default: if (!"action".equals(row.type)) store(row.key, row.next(PortOptions.value(activity, row.key), direction)); break;
@@ -104,6 +113,20 @@ final class OptionActions {
         }
     }
     void activate(PortOptions.Row row) {
+        if ("text".equals(row.type)) {
+            android.widget.EditText field = new android.widget.EditText(activity);
+            field.setSingleLine(true); field.setText(raw(row));
+            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            android.app.AlertDialog prompt = new android.app.AlertDialog.Builder(activity).setTitle(row.title).setMessage(row.hint).setView(field)
+                .setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, null).show();
+            prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String value = field.getText().toString().trim();
+                if (!PortOptions.validText(row.key, value)) { field.setError(row.hint); return; }
+                store(row.key, value); activity.refreshOnlineOptions(); prompt.dismiss();
+            });
+            return;
+        }
+
         switch (row.key) {
             case "tilt_calibrate": activity.calibrateTilt(); break;
             case "edit_driving_buttons": activity.openTouchEditor(); break;

@@ -1,6 +1,7 @@
 package port.launcher;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.AssetManager;
@@ -1130,6 +1131,9 @@ public final class LauncherActivity extends Activity {
         } catch (ActivityNotFoundException e) {
             note(Texts.PLAY, Texts.t(this, Texts.NOT_IN_BUILD), true);
             return false;
+        } catch (IllegalStateException e) {
+            note(Texts.PLAY, e.getMessage(), true);
+            return false;
         }
     }
 
@@ -1568,8 +1572,10 @@ public final class LauncherActivity extends Activity {
                 error(problem.toString());
                 return;
             }
+            java.util.Map<String,File> plannedFolders = new java.util.HashMap<>();
+            for (Install.Found f : found) plannedFolders.put(f.part.id, f.folder);
             for (Install.Found f : found) {
-                String problem = hooks.installationProblem(this, f.distribution.id, f.part.id, f.folder);
+                String problem = hooks.installationProblem(this, f.distribution.id, f.part.id, f.folder, plannedFolders);
                 if (problem != null) { error(problem); return; }
             }
             List<File> sources = new ArrayList<>(), targets = new ArrayList<>();
@@ -1579,7 +1585,7 @@ public final class LauncherActivity extends Activity {
             StringBuilder body = new StringBuilder();
             found.sort((a, b) -> Boolean.compare(Install.additive(a.distribution, a.part), Install.additive(b.distribution, b.part)));
             for (Install.Found f : found) {
-                String problem = hooks.installationProblem(this, f.distribution.id, f.part.id, f.folder);
+                String problem = hooks.installationProblem(this, f.distribution.id, f.part.id, f.folder, plannedFolders);
                 if (problem != null) { refresh(); error(problem); return; }
                 if (!f.part.fixed) { Install.choose(this, f.distribution, f.part, f.folder); continue; }
                 File target = Install.defaultImportTarget(this, spec, f.part);
@@ -1755,16 +1761,25 @@ public final class LauncherActivity extends Activity {
         StringBuilder body = new StringBuilder();
         long size = 0;
         boolean replace = false;
-        boolean mountable = pendingPlan.size() == 1 && Install.mountable(pendingPlan.get(0));
+        boolean mountable = pendingPlan.size() == 1 && Install.mountable(pendingPlan.get(0))
+            && pendingPlan.get(0).compressed <= (Math.max(1, spec.json.optJSONObject("app").optLong("mountSidecarLimitMB", 256)) << 20);
         List<File> targets = defaultTargets();
         for (int i = 0; i < pendingPlan.size(); ++i) {
             Install.ArchivePart part = pendingPlan.get(i);
             File target = targets.get(i);
             size += part.size;
-            replace |= !Install.additive(part) && target.exists() && target.list() != null && target.list().length > 0;
+            replace |= !Install.additive(part) && !Install.onlyAddons(part.distribution, part.part, target)
+                && target.exists() && target.list() != null && target.list().length > 0;
             body.append(importTitle(part)).append(": ").append(Texts.size(this, part.size))
                 .append(" → ").append(target.getPath()).append('\n');
-            if (part.compressed > (Math.max(1, spec.json.optJSONObject("app").optLong("mountSidecarLimitMB", 256)) << 20)) mountable = false;
+            if (!part.part.optional) for (Spec.Part addon : part.distribution.parts)
+                if (Install.coupledBase(part.distribution, addon) == part.part) {
+                    File waiting = Install.folder(this, spec, part.distribution, addon);
+                    if (Install.mount(this, part.distribution, addon).isEmpty()
+                            && Install.present(addon, waiting) && (mountable || !waiting.equals(target)))
+                        body.append(Texts.fmt(this, mountable ? Texts.ADDON_ARCHIVE : Texts.ADDON_SEPARATE,
+                            Texts.of(this, addon.title), waiting.getPath())).append('\n');
+                }
         }
         File first = targets.get(0);
         body.append(Texts.fmt(this, Texts.FREE, Texts.size(this, Storage.free(first))));
@@ -1785,6 +1800,11 @@ public final class LauncherActivity extends Activity {
     }
 
     private File defaultTarget(Install.ArchivePart part) {
+        Spec.Part base = Install.coupledBase(part.distribution, part.part);
+        if (base != null && Install.mount(this, part.distribution, base).isEmpty()) {
+            File game = Install.folder(this, spec, part.distribution, base);
+            if (Install.present(base, game)) return game;
+        }
         return Install.defaultImportTarget(this, spec, part.part);
     }
 
@@ -1810,10 +1830,13 @@ public final class LauncherActivity extends Activity {
     }
 
     private void unpack(List<File> targets) {
+        java.util.Map<String,File> planned = new java.util.HashMap<>();
+        for (int i = 0; pendingPlan != null && i < pendingPlan.size(); ++i)
+            for (Install.ArchivePart served : pendingPlan.get(i).served()) planned.put(served.part.id, targets.get(i));
         for (int i = 0; pendingPlan != null && i < pendingPlan.size(); ++i) {
             Install.ArchivePart part = pendingPlan.get(i);
             for (Install.ArchivePart served : part.served()) {
-                String problem = hooks.installationProblem(this, served.distribution.id, served.part.id, targets.get(i));
+                String problem = hooks.installationProblem(this, served.distribution.id, served.part.id, targets.get(i), planned);
                 if (problem != null) { error(problem); dropPending(); return; }
             }
         }
@@ -1857,12 +1880,10 @@ public final class LauncherActivity extends Activity {
         String mountedSource = source;
         File index = Install.archiveIndex(this, part.distribution, part.part);
         File sidecar = Install.sidecar(this, part.distribution, part.part);
-        startJob(new MountJob(zip, part, index, sidecar, () -> State.update(this, State.CHOICES, values -> {
-            for (Install.ArchivePart served : part.served()) {
-                values.setProperty(Install.key(served.distribution, served.part), sidecar.getAbsolutePath());
-                values.setProperty(Install.key(served.distribution, served.part) + ".mount", mountedSource);
-            }
-        })));
+        startJob(new MountJob(zip, part, index, sidecar, () -> {
+            for (Install.ArchivePart served : part.served())
+                Install.record(this, served.distribution, served.part, sidecar, mountedSource);
+        }));
     }
 
     /** Unpacks a stored archive's few compressed files beside it and writes the game's index. */
@@ -2351,7 +2372,7 @@ public final class LauncherActivity extends Activity {
     private void refreshOptions() {
         options.removeAllViews();
         List<Spec.Option> list = new ArrayList<>(spec.options(selected.id));
-        list.removeIf(o -> o.rendererSetting || !o.launcher);
+        list.removeIf(o -> o.rendererSetting || !o.launcher || !hooks.optionVisible(this, o.key));
         /* One heading per section, in the order of port.json; options without one stay in front. */
         List<String> order = new ArrayList<>(spec.sections.keySet());
         list.sort((a, b) -> Integer.compare(order.indexOf(a.sectionId), order.indexOf(b.sectionId)));
@@ -2383,7 +2404,10 @@ public final class LauncherActivity extends Activity {
             } else if ("bool".equals(o.type)) {
                 card.addView(ui.toggle(Texts.of(this, o.title), Texts.of(this, o.hint), "1".equals(value) || "true".equals(value),
                     on -> {
-                        State.put(this, State.CHOICES, key, on ? "1" : "0");
+                        if (!State.put(this, State.CHOICES, key, on ? "1" : "0"))
+                            note(Texts.OPTIONS, Texts.t(this, Texts.E_SAVE_OPTION), true);
+                        // optionVisible can depend on the saved switch. Keep hidden values intact.
+                        refresh(Texts.OPTIONS);
                         /* A renderer mode behind this switch ("option") comes or goes with it. */
                         if (spec.modesNeed(o.key)) refresh(Texts.RENDERER, Texts.TEXTURES, Texts.PLAY);
                     }));
@@ -2405,8 +2429,10 @@ public final class LauncherActivity extends Activity {
                         if (o.choices.get(i).equals(value)) checked = i;
                     }
                     final int selectedChoice = checked;
-                    card.addView(ui.choice(Texts.of(this, o.title), shown, false, true,
-                        () -> ui.show(ui.dialog().setTitle(Texts.of(this, o.title))
+                    boolean compact = hooks.compactChoices(o.sectionId);
+                    String title = Texts.of(this, o.title), hint = Texts.of(this, o.hint);
+                    card.addView(ui.choice(title, shown, false, true, compact,
+                        () -> ui.show(ui.choiceDialog(title, compact ? hint : "")
                             .setSingleChoiceItems(titles, selectedChoice, (dialog, which) -> {
                                 String problem = hooks.optionProblem(this, o.key, o.choices.get(which));
                                 if (problem != null) {
@@ -2417,8 +2443,7 @@ public final class LauncherActivity extends Activity {
                                 dialog.dismiss();
                                 selectOption(o, o.choices.get(which));
                             }).setNegativeButton(Texts.t(this, Texts.CANCEL), null))));
-                    String hint = Texts.of(this, o.hint);
-                    if (!hint.isEmpty()) card.addView(ui.label(hint, 13, ui.muted));
+                    if (!compact && !hint.isEmpty()) card.addView(ui.label(hint, 13, ui.muted));
                     continue;
                 }
                 card.addView(ui.label(Texts.of(this, o.title), 15, ui.text));
@@ -2499,12 +2524,15 @@ public final class LauncherActivity extends Activity {
         field.setText(value);
         field.setSingleLine(false);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        ui.show(ui.dialog().setTitle(Texts.of(this, o.title)).setMessage(Texts.of(this, o.hint)).setView(field)
-            .setPositiveButton(Texts.t(this, Texts.OK), (d, w) -> {
-                State.put(this, State.CHOICES, key, field.getText().toString().trim());
-                refresh(Texts.OPTIONS);
-            })
+        AlertDialog prompt = ui.show(ui.dialog().setTitle(Texts.of(this, o.title)).setMessage(Texts.of(this, o.hint)).setView(field)
+            .setPositiveButton(Texts.t(this, Texts.OK), null)
             .setNegativeButton(Texts.t(this, Texts.CANCEL), null));
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String edited = field.getText().toString().trim();
+            String problem = hooks.optionProblem(this, o.key, edited);
+            if (problem != null) { field.setError(problem); return; }
+            State.put(this, State.CHOICES, key, edited); refresh(Texts.OPTIONS); prompt.dismiss();
+        });
     }
 
     /* --------------------------------------------------------- textures */
@@ -3109,6 +3137,7 @@ public final class LauncherActivity extends Activity {
                 : current.toUpperCase(java.util.Locale.ROOT)), Ui.QUIET, this::chooseLanguage);
             card.addView(ui.buttons(language));
         }
+        if (spec.credits != null) card.addView(ui.label(Texts.of(this, spec.credits), 14, ui.muted));
         List<Spec.License> licenses = licenses();
         if (!licenses.isEmpty()) card.addView(ui.buttons(ui.button(Texts.t(this, Texts.LICENSES), Ui.QUIET, () -> showLicenses(licenses))));
         card.addView(ui.buttons(ui.button(Texts.t(this, Texts.COPY_DIAGNOSTICS), Ui.SECONDARY, this::copyDiagnostics)));

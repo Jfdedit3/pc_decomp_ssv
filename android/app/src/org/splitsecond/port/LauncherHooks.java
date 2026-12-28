@@ -13,7 +13,7 @@ public final class LauncherHooks implements PortHooks {
     static final String[] ASPECTS = {"device", "16:9", "5:4"};
     @Override public void migrate(Context context) {
         Map<String,String> previous = new HashMap<>();
-        previous.put("part.splitsecond.game", "/sdcard/SplitSecond/game");
+        previous.put("part.splitsecond.game", new File(android.os.Environment.getExternalStorageDirectory(), "SplitSecond/game").getPath());
         /* Chosen in the game by an earlier version, now options of the launcher too. */
         SharedPreferences game = context.getSharedPreferences("port", Context.MODE_PRIVATE);
         if (game.contains("graphicsQuality")) previous.put("option.graphics_quality", Integer.toString(game.getInt("graphicsQuality", 0)));
@@ -22,6 +22,13 @@ public final class LauncherHooks implements PortHooks {
         if (org.splitsecond.port.launcher.GameOptions.retire(context).contains("option.guest_one_core"))
             new File(ProfileStorage.profile(context), "guest-one-core").delete();
     }
+    @Override public boolean optionVisible(Context context, String key) {
+        if ("online_name".equals(key) || "online_relay".equals(key) || "online_server".equals(key))
+            return "1".equals(PortOptions.value(context, "online"));
+        return !("shadow_softness".equals(key) || "shadow_distance".equals(key))
+            || !"0".equals(PortOptions.value(context, "graphics_quality"));
+    }
+    @Override public boolean compactChoices(String section) { return "picture".equals(section); }
     /** The resolution as the game will show it (ss_scene.c, display.c): "1936 x 864 (80 %)". */
     @Override public String optionTitle(Context context, String key, String value, String title) {
         if (!"render_scale".equals(key) || !value.matches("\\d+")) return title;
@@ -39,8 +46,13 @@ public final class LauncherHooks implements PortHooks {
         if (lines < h) { lines &= ~7; w = (int)((double)w * lines / h + 4) / 8 * 8; } else lines = h;
         return w + " x " + lines + " (" + percent + " %)";
     }
+    @Override public String optionProblem(Context context, String key, String value) {
+        if (PortOptions.validText(key, value)) return null;
+        return PortOptions.launcherHint(context, key);
+    }
     @Override public void applyOption(Context context, String key, String value) throws IOException {
         String flag = null;
+        if ("audio_output".equals(key) && ("stereo".equals(value) || "surround".equals(value) || "legacy".equals(value))) flag = "audio-output";
         if ("audio_profile".equals(key) && ("auto".equals(value) || "full".equals(value) || "light".equals(value))) flag = "audio-profile";
         if ("fmod_no_reverb".equals(key) && ("0".equals(value) || "1".equals(value))) flag = "fmod-no-reverb";
         if ("fmod_max_channels".equals(key) && ("24".equals(value) || "16".equals(value))) flag = "fmod-max-channels";
@@ -56,24 +68,44 @@ public final class LauncherHooks implements PortHooks {
         if (!PortOptions.set(context, key, value)) return false;
         try {
             new LauncherHooks().applyOption(context, key, value);
-            writeCheats(context);
             return true;
         } catch (IOException error) { android.util.Log.e("SplitSecond", "Setting not written: " + key, error); return false; }
     }
-    private static void writeCheats(Context context) throws IOException {
-        Map<String,String> enabled = new HashMap<>();
-        if ("1".equals(PortOptions.value(context, "ai_full_power_bar"))) enabled.put("ai_full_power_bar", "true");
-        int speed = Integer.parseInt(PortOptions.value(context, "game_speed"));
-        if (speed != 100) enabled.put(speed < 100 ? "slow_motion" : "fast_motion", Double.toString(speed / 100.0));
-        File params;
-        try { params = Launch.partFile(context, "splitsecond", "game", "SplitSecond.params"); }
-        catch (IOException gone) {   /* only with the game in an archive: the start itself tells the player */
-            android.util.Log.w("SplitSecond", "Game archive: " + gone);
-            return;
-        }
-        QaParams.write(params, enabled);
+    @Override public File textureCacheRoot(Context context, String distribution, File game) {
+        String identity;
+        try { identity = game.getCanonicalPath(); } catch (IOException error) { identity = game.getAbsolutePath(); }
+        File cache = new File(ProfileStorage.profile(context), "texture-caches/" +
+            UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        return cache;
+    }
+    @Override public File textureCacheReadRoot(Context context, String distribution, File game, File cache) {
+        return SplitSecondTextureBackend.readCache(game, cache);
+    }
+    private static boolean same(File a, File b) {
+        try { return a != null && b != null && a.getCanonicalFile().equals(b.getCanonicalFile()); }
+        catch (IOException error) { return false; }
+    }
+    private static boolean mounted(Context context, String distribution, String part, File folder) {
+        return Launch.mounted(context, distribution, part) && same(folder, Launch.folder(context, distribution, part));
+    }
+    @Override public String installationProblem(Context context, String distribution, String part, File folder) {
+        return installationProblem(context, distribution, part, folder, Collections.emptyMap());
+    }
+    @Override public String installationProblem(Context context, String distribution, String part, File folder, Map<String,File> planned) {
+        File game = planned.get("game");
+        if (game == null) game = "game".equals(part) ? folder : Launch.folder(context, distribution, "game");
+        File quarry = "quarry".equals(part) ? folder : null;
+        return folderProblem(context, GameFolders.problem(game, ProfileStorage.profile(context),
+            context.getFilesDir().getParentFile(), quarry, mounted(context, distribution, "game", game),
+            mounted(context, distribution, "quarry", quarry), planned.containsKey("quarry")));
+    }
+    private static String folderProblem(Context context, String problem) {
+        return problem == null ? null : GameFolders.translate(GameLanguage.resolve("system", Locale.forLanguageTag(Launch.language(context))), problem);
     }
     @Override public void prepare(Context context, String distribution, Intent intent) {
+        String problem = folderProblem(context, GameFolders.problem(Launch.folder(context, distribution, "game"), ProfileStorage.profile(context),
+            context.getFilesDir().getParentFile(), Launch.folder(context, distribution, "quarry"), Launch.mounted(context, distribution, "game"), Launch.mounted(context, distribution, "quarry")));
+        if (problem != null) throw new IllegalStateException(problem);
         intent.putExtra("launcherFpsLimit", GameActivity.parseFps(Launch.option(context, "fps_limit")));
         intent.putExtra("graphicsQuality", Integer.parseInt(PortOptions.value(context, "graphics_quality")));
         intent.putExtra("aspectMode", Arrays.asList(ASPECTS).indexOf(PortOptions.value(context, "aspect")));
@@ -81,41 +113,12 @@ public final class LauncherHooks implements PortHooks {
         intent.putExtra("renderScale", 100).putExtra("upscaler", 0).putExtra("uiScale", 100);
         try {
             // Do not materialize defaults: retain auto profile and external test flags.
-            for (String key : new String[]{"audio_profile", "fmod_no_reverb", "fmod_max_channels"}) {
+            for (String key : new String[]{"audio_output", "audio_profile", "fmod_no_reverb", "fmod_max_channels"}) {
                 String value = Launch.savedOption(context, key);
                 if (value != null) applyOption(context, key, value);
             }
-            writeCheats(context);
         }
         catch (IOException error) { throw new IllegalStateException("Cannot prepare game settings", error); }
     }
     @Override public String logFile(Context context, String distribution) { return "/sdcard/SplitSecond/userdata/splitsecond.log"; }
-    private static String text(Context context, String... words) {
-        return GameOptions.text(context, words);
-    }
-    @Override public void addLauncherActions(Activity activity, LinearLayout parent) {
-        String title = text(activity, "Install the 100 % save", "Установить сохранение 100 %", "100-%-Spielstand einspielen", "Zainstaluj zapis 100%",
-            "Installer la sauvegarde 100 %", "Installa il salvataggio al 100%", "Instalar la partida al 100 %");
-        Button save = new Button(activity); save.setText(title); parent.addView(save);
-        save.setOnClickListener(v -> new AlertDialog.Builder(activity).setTitle(title)
-            .setMessage(text(activity,
-                "Every profile gets the finished game from the supplied save. Your present saves are kept as copies beside them, the settings stay. Without a profile, one named SDFSDF is made.",
-                "Каждый профиль получит полностью пройденную игру из готового сохранения. Нынешние сохранения останутся рядом как копии, настройки не изменятся. Если профиля нет, появится профиль SDFSDF.",
-                "Jedes Profil bekommt den fertigen Spielstand. Deine jetzigen Spielstände bleiben als Kopien daneben, die Einstellungen bleiben. Ohne Profil entsteht eines namens SDFSDF.",
-                "Każdy profil dostanie ukończoną grę z gotowego zapisu. Obecne zapisy zostaną obok jako kopie, ustawienia się nie zmienią. Bez profilu powstanie profil SDFSDF.",
-                "Chaque profil reçoit la partie terminée fournie. Vos sauvegardes actuelles sont conservées en copie, les réglages ne changent pas. Sans profil, un profil SDFSDF est créé.",
-                "Ogni profilo riceve la partita completata fornita. I salvataggi attuali restano accanto come copie, le impostazioni non cambiano. Senza profili ne viene creato uno di nome SDFSDF.",
-                "Cada perfil recibe la partida completada incluida. Tus partidas actuales quedan al lado como copias y los ajustes no cambian. Si no hay perfil, se crea uno llamado SDFSDF."))
-            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(text(activity, "Install", "Установить", "Einspielen", "Zainstaluj", "Installer", "Installa", "Instalar"), (d,w) -> {
-                new Thread(() -> {
-                    String result;
-                    try {
-                        result = SaveInstaller.install(Launch.partFile(activity, "splitsecond", "game", "_save.sav"),
-                            new File("/sdcard/SplitSecond/userdata/Documents/Disney Interactive Studios/Split Second"));
-                    } catch (IOException error) { result = "Save not installed: " + error.getMessage(); }
-                    final String message = result;
-                    activity.runOnUiThread(() -> new AlertDialog.Builder(activity).setTitle(title).setMessage(message).setPositiveButton(android.R.string.ok,null).show());
-                }, "save-import").start();
-            }).show());
-    }
 }

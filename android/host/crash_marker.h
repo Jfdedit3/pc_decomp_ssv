@@ -38,4 +38,8 @@ static inline void port_crash_marker_present(int fd)
 {
     port_crash_marker_write(fd, 1, 5);
 }
+static inline void port_crash_marker_clean(int fd)
+{
+    port_crash_marker_write(fd, 0, 0);
+}
 #endif

@@ -75,7 +75,9 @@ final class Texts {
     static final int TEX_GPU = 261, TEX_GPU_LACKS = 262, TEX_CONTENT = 263, TEX_STORAGE = 264, TEX_CONTINUE = 265, TEX_STOPPED = 266,
         TEX_STOP_ASK = 267, TEX_IN_ADVANCE = 268;
     /** The last id: the table has one row per id (the selfcheck verifies it). */
-    static final int LAST = TEX_IN_ADVANCE;
+    static final int ADDON_SEPARATE = 269;
+    static final int ADDON_ARCHIVE = 270;
+    static final int LAST = ADDON_ARCHIVE;
 
     private static final String[][] TEXTS = {
         {"Play", "Играть", "Spielen", "Graj",
@@ -837,6 +839,22 @@ final class Texts {
          "¿Detener? Lo ya convertido se conserva y se puede continuar más tarde.", "Zastavit? Co je už převedeno, zůstane, a pokračovat lze později."},
         {"Converted to ASTC in advance.", "Заранее сконвертированы в ASTC.", "Im Voraus in ASTC konvertiert.", "Skonwertowane wcześniej do ASTC.",
          "Converties d'avance en ASTC.", "Convertite in anticipo in ASTC.", "Convertidas de antemano a ASTC.", "Převedeny předem do ASTC."},
+        {"%1$s is in %2$s. This import uses a separate folder; choose the add-on again after importing.",
+         "%1$s находится в %2$s. Импорт использует отдельную папку; после импорта выберите дополнение заново.",
+         "%1$s liegt in %2$s. Dieser Import nutzt einen anderen Ordner; wählen Sie danach die Erweiterung erneut aus.",
+         "%1$s znajduje się w %2$s. Import używa osobnego folderu; po imporcie wybierz dodatek ponownie.",
+         "%1$s se trouve dans %2$s. Cet import utilise un autre dossier ; sélectionnez à nouveau l’extension après l’import.",
+         "%1$s si trova in %2$s. L’importazione usa una cartella separata; dopo l’importazione scegli di nuovo l’espansione.",
+         "%1$s está en %2$s. Esta importación usa otra carpeta; vuelve a elegir el contenido adicional después de importar.",
+         "%1$s je v %2$s. Tento import používá jinou složku; po importu vyberte doplněk znovu."},
+        {"%1$s is unpacked in %2$s. Play from archive will not use it; unpack the game here to keep using the add-on.",
+         "%1$s распаковано в %2$s. При игре из архива оно не используется; распакуйте игру сюда, чтобы использовать дополнение.",
+         "%1$s ist in %2$s entpackt. Beim Spielen aus dem Archiv wird es nicht genutzt; entpacken Sie das Spiel hier, um die Erweiterung zu nutzen.",
+         "%1$s jest rozpakowany w %2$s. Gra z archiwum go nie użyje; rozpakuj grę tutaj, aby korzystać z dodatku.",
+         "%1$s est décompressé dans %2$s. Le jeu depuis l’archive ne l’utilisera pas ; décompressez le jeu ici pour utiliser l’extension.",
+         "%1$s è estratto in %2$s. Giocando dall’archivio non verrà usato; estrai il gioco qui per usare l’espansione.",
+         "%1$s está descomprimido en %2$s. Jugar desde el archivo no lo usará; descomprime el juego aquí para usar el contenido adicional.",
+         "%1$s je rozbalen v %2$s. Hra z archivu jej nepoužije; rozbalte hru sem, chcete-li používat doplněk."},
     };
 
     private static final int UNREAD = -2;

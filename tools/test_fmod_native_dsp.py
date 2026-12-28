@@ -17,6 +17,8 @@ from test_lift32_ops import compiler, runtime_helpers
 
 def main(address):
     out = ROOT / ('build/p5e-tests/' + address)
+    if os.environ.get('SS_FMOD_TEST_VARIANT'):
+        out /= os.environ['SS_FMOD_TEST_VARIANT']
     out.mkdir(parents=True, exist_ok=True)
     unit = {'10055C82':'0022','100573D7':'0023','1004F180':'0021','10081C3F':'0028','1006C4AC':'0026'}[address]
     text = (ROOT / ('generated/fmodex/functions_' + unit + '.c')).read_text()
@@ -124,6 +126,8 @@ static void fp_xch(int i) { double t=_st[0]; _st[0]=_st[i]; _st[i]=t;
     if address=='1006C4AC':variants.append(('-O2',True,False,True))
     for opt, window_mode, checked, yielding in variants:
         variant=opt[1:]+('-window' if window_mode else '')+('-checked' if checked else '')+('-yield' if yielding else '')
+        if os.environ.get('SS_FMOD_TEST_VARIANT', variant) != variant:
+            continue
         exe = out / ('equivalence' + variant + ('.exe' if os.name == 'nt' else ''))
         flags = ['-std=c11', opt, '-ffp-contract=off', '-fno-fast-math', '-fno-strict-aliasing', '-w', '-DSS_FMOD_DSP_TEST'] + (['-DSS_DSP_TEST_WINDOW'] if window_mode else []) + (['-DSS_FMOD_DSP_CHECK_FINITE'] if checked else []) + (['-DSS_DSP_TEST_YIELD'] if yielding else [])
         if address=='1006C4AC':flags += ['-fno-vectorize','-fno-slp-vectorize']

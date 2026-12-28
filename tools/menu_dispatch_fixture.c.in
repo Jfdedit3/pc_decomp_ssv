@@ -1,0 +1,968 @@
+/* This file is included only by test_menu_dispatch.py. Single-threaded VM,
+ * synthetic picture and guest memory. Unhandled calls are test failures. */
+#include <stdint.h>
+#ifdef FIXTURE_FREESTANDING
+/* Optional Windows fixture for the NDK clang + ld.lld host toolchain.
+ * No system SDK, CRT, TLS or Android APIs required. Finite coordinates only. */
+#include <stddef.h>
+int _fltused;
+#define _Thread_local
+void *memcpy(void *d, const void *s, size_t n) {
+    for (size_t i=0;i<n;++i) ((volatile unsigned char*)d)[i]=((const volatile unsigned char*)s)[i];
+    return d;
+}
+void *memset(void *d, int c, size_t n) {
+    for (size_t i=0;i<n;++i) ((volatile unsigned char*)d)[i]=(unsigned char)c;
+    return d;
+}
+static uint32_t guest_pc(const char *p) {
+    uint32_t n=0;
+    for (;*p;++p) n=n*16+(*p>='A'?*p-'A'+10:*p-'0');
+    return n;
+}
+#define strtoul(p,end,b) guest_pc(p)
+#define getenv(s) NULL
+#define strlen(s) 0u
+#define strcmp(a,b) 1
+#define strrchr(s,c) NULL
+#define snprintf(dst,n,...) ((dst)[0]=0)
+#define fprintf(...) ((void)0)
+#define printf(...) ((void)0)
+#define abort() __builtin_trap()
+#define abs __builtin_abs
+#define fabs __builtin_fabs
+#define fabsf __builtin_fabsf
+#define floorf __builtin_floorf
+#define isfinite __builtin_isfinite
+#define sqrtf __builtin_sqrtf
+#define lrintf(x) ((long)__builtin_nearbyintf(x))
+static float fminf(float x,float y) { return x<y?x:y; }
+static float fmaxf(float x,float y) { return x>y?x:y; }
+static double fmin(double x,double y) { return x<y?x:y; }
+static double fmax(double x,double y) { return x>y?x:y; }
+#else
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#endif
+#define pthread_mutex_t int
+#define PTHREAD_MUTEX_INITIALIZER 0
+#define pthread_mutex_lock(p) ((void)(p))
+#define pthread_mutex_unlock(p) ((void)(p))
+#define atomic_load(p) (*(p))
+#define atomic_store(p,x) (*(p)=(x))
+#define JNIEXPORT
+#define JNICALL
+typedef void JNIEnv;
+typedef void *jclass;
+typedef float jfloat;
+typedef int jint;
+static unsigned char ram[0x1000000];
+#define GPTR(x) (ram+(uint32_t)(x))
+#define MEM8(x) (*GPTR(x))
+#define MEM32(x) (*(uint32_t *)(void *)GPTR(x))
+#define MEMF(x) (*(float *)(void *)GPTR(x))
+#define ADDR(x) GPTR(x)
+#define void_log(...) ((void)0)
+static int void_vm_readable(uint32_t x, unsigned n) { return x < sizeof ram && n <= sizeof ram-x; }
+static uint32_t void_galloc(int n) { return 0x90000; }
+static uint64_t void_perf_now_ns(void) { return 1000000000; }
+static int local_session;
+int void_net_session_active(void) { return local_session; }
+static int ss_online_active(void) { return 0; }
+static void port_power_cheat_set_enabled(int on) { }
+float ss_fps_step_scale(void) { return 1; }
+#define GUEST_USER_TOP 0x1000000
+typedef _Atomic int atomic_int;
+@CHEATS@
+void void_input_pad_buttons(uint32_t m, int d) { abort(); }
+void void_dinput_second_pad(uint32_t a, uint32_t b) { abort(); }
+float ss_view_wider(void) { return 1; }
+int void_input_split(int x,int y,uint32_t *gas) { return 0; }
+void void_input_screen_size(int *w,int *h) { *w=2000; *h=1000; }
+int void_android_display_size(int *w,int *h) { void_input_screen_size(w,h); return 1; }
+static uint32_t void_call_guest_this(uint32_t, uint32_t, int, const uint32_t *);
+
+/* No movies or text entry. Pause page focus is observable without drawing. */
+enum { PG_NONE, PG_ENTRY=7, PG_ROWS=8, PT_ROW, PT_ENTRY, PT_SLIDER, IT_ACTION };
+#define PA ""
+static struct { int page, top[10], focus[10], view, n, list[10], made; } pg;
+static struct { int sel; uint32_t layer, root; } pp;
+static struct { int type; } pg_items[10];
+static int pg_count;
+#define pp_lines(...) 0
+#define pp_line(...) 0
+#define pp_make(...) 0
+#define pp_list(...) abort()
+#define pp_pick(...) 0
+#define pp_focus(...) abort()
+#define pg_pick(...) 0
+#define pg_screen(...) 0
+#define pg_taken(...) 0
+#define pg_active(...) 0
+#define pg_slide(...) abort()
+static void pg_focus(int row)
+{
+    if(!pg.page || row<0 || row>=pg.n) abort();
+    pg.focus[pg.page]=row;
+}
+#define pg_list_focus(...) abort()
+#define pg_draw_list(...) abort()
+#define pg_activate(...) abort()
+#define pg_tap(...) abort()
+#define pp_frame(l,m) (m)
+#define pg_frame(s,m) (m)
+
+@HOST@
+
+enum { FE=0x10000, NODE=0x11000, LAYERS=0x12000, SCREEN=0x13000, PADS=0x14000,
+       MODES=0x20000, TRACKS=0x30000, VIEW=0x40000, RECORDS=0x41000, STACK=0x80000,
+       BEHAVIOUR=0x42000, NEIGHBOUR=0x777777, FS_BASE=0x50000 };
+static int clone_id, failures, cases, refuse, launches, launched, detail, help, refresh, reset_count, vertical, first_failure;
+static unsigned cut;
+static unsigned group, failed_groups;
+static int leaves, exit_id;
+static int event_reads, event_writes, event_denied, event_record, in_event;
+static int update_snap, lose_at_update, lose_at_pick, lose_at_entry;
+static void lose_focus(void);
+static void lose_then_resume(void);
+static void resume_on_track_one(void);
+static int inject_down;
+static void down_during_call(void);
+static const char *scenario;
+#define CHECK(b) do { if (!(b)) { \
+    if (!first_failure) first_failure=__LINE__; failed_groups |= 1u<<group; \
+    if (failures++ < 15) fprintf(stderr,"%s clone=%d cut=%u line=%d: %s\n",scenario,clone_id,cut,__LINE__,#b); \
+} } while(0)
+static int selection(uint32_t m) {
+    uint32_t n=MEM32(m+96);
+    if (n>3) abort();
+    return (int)(n ? MEM32(MEM32(m+100)+(n-1)*4) : MEM32(m+88));
+}
+typedef union { uint32_t u32[4]; uint64_t u64[2]; } xmm_t;
+static xmm_t _xmm[1];
+static uint32_t eax,ebx,ecx,edx,esi,edi,ebp,esp;
+static float fp;
+#define fp_push(x) (fp=(x))
+#define fp_pop() fp
+#define PUSH32(s,v) do { uint32_t val_=(v); (s)-=4; MEM32(s)=val_; } while(0)
+#define POP32_VAL(s) ((s)+=4, MEM32((s)-4))
+#define RECOMP_REGS_LOCALS
+#define RECOMP_ENTER(x)
+#define RECOMP_FLAGS_OUT()
+#define RECOMP_REGS_OUT()
+#define RECOMP_REGS_IN()
+#define RECOMP_FLAGS_IN()
+#define RECOMP_BACKEDGE()
+#define FK_NARROW(a,b) (a)
+enum { FK_NONE, FK_ADD, FK_TEST, FK_CMP, CC_NE };
+#define CMP_B(a,b) ((a)<(b))
+#define CMP_BE(a,b) ((a)<=(b))
+#define CMP_AE(a,b) ((a)>=(b))
+#define CMP_NS(a,b) ((int32_t)((a)-(b))>=0)
+#define CMP_NE(a,b) ((a)!=(b))
+#define CMP_EQ(a,b) ((a)==(b))
+#define CMP_GE(a,b) ((int32_t)(a)>=(int32_t)(b))
+#define CMP_L(a,b) ((int32_t)(a)<(int32_t)(b))
+#define CMP_LE(a,b) ((int32_t)(a)<=(int32_t)(b))
+#define TEST_Z(a,b) (((a)&(b))==0)
+#define TEST_NZ(a,b) (((a)&(b))!=0)
+#define LO8(a) ((uint8_t)(a))
+#define SET_LO8(a,v) ((a)=((a)&0xffffff00u)|(uint8_t)(v))
+#define recomp_cond_cf(k,a,b,c,f) CMP_NE(a,b)
+#define recomp_cond(k,a,b,c) ((int32_t)((uint32_t)(a)+(uint32_t)(b))<0) /* 46D4FC, JS after ADD */
+static void invoke(uint32_t);
+#define RECOMP_ICALL(v) invoke(v)
+#define RECOMP_CALL(name) invoke((uint32_t)strtoul(#name+4,NULL,16))
+
+@HANDLERS@
+@TAILS@
+static void ss_pad_prompts_frame(void) {}
+@FRAME@
+static void poll_exit(void)
+{
+    ebp=2;
+    PUSH32(esp,0); PUSH32(esp,0); PUSH32(esp,ebp); ebp=esp;
+    PUSH32(esp,ebx); PUSH32(esp,esi); PUSH32(esp,edi);
+    esi=PADS;
+    if(exit_id) exit1(); else exit0();
+    CHECK(esp==STACK && ebp==2);
+}
+
+static void invoke(uint32_t va)
+{
+    /* A producer may run even after FCA, immediately before handler entry. */
+    if(va==0x47A290 && inject_down) { inject_down=0; down_during_call(); }
+    if(va==0x47A290 && lose_at_entry) { lose_at_entry=0; resume_on_track_one(); }
+    PUSH32(esp,0);
+    uint32_t arg=MEM32(esp+4), pop=0;
+    switch(va) {
+#define REAL(pc) case 0x##pc: sub_##pc(); return
+    REAL(0044FF40); REAL(004579F0); REAL(0045DB40); REAL(0045DB60);
+    REAL(0045DBE0); REAL(0045DC20); REAL(0045DC60); REAL(0045DCA0);
+    REAL(0047A290); REAL(0047C150); REAL(0047D290);
+    case 0x47C1E0: in_event=1; sub_0047C1E0(); in_event=0; return;
+    case 0x44E940: ++event_reads; sub_0044E940(); return;
+    case 0x8AB500: ++event_writes; sub_008AB500(); return;
+    case 0x451350: /* update interval in the real dispatcher */
+        if(lose_at_update==2) { lose_at_update=0; lose_then_resume(); }
+        if(update_snap) {
+            uint32_t target=update_snap-1;
+            update_snap=0;
+            void_call_guest_this(0x45DB40,TRACKS,1,&target);
+        }
+        if(lose_at_update) { lose_at_update=0; lose_focus(); }
+        pop=4; break;
+    REAL(00485390); REAL(00485410); REAL(00485D20); REAL(004867D0); REAL(00486E60);
+    case NEIGHBOUR: {
+        if(lose_at_pick) { lose_at_pick=0; lose_then_resume(); }
+        uint32_t id=MEM32(esp+8), count=MEM32(esp+12);
+        pop=12; eax=id;
+        if ((arg==0 || (vertical && arg==2)) && id>0 && id<count) eax=id-1;
+        if ((arg==1 || (vertical && arg==3)) && id+1<count) eax=id+1;
+        break;
+    }
+    REAL(0046F700);
+    case 0x7880B0: eax=8; break; /* visible leaderboard entries */
+    case 0x46F2B0: CHECK(ecx==SCREEN-4 && arg<8); MEM32(SCREEN+0x6EB4)=arg; pop=4; break;
+    REAL(0046D490); REAL(0046D150);
+    case 0x46CAB0: case 0x46CA30: pop=4; break;
+    case 0x46CBD0: break;
+    case 0xA2A890: pop=8; break;
+    case 0x8803F0: eax=1; break;
+    case 0x787B40: eax=0; break;
+    case 0x453310: eax=0xD62108; break;
+    case 0x451AD0: ++leaves; break;
+    case 0x451CC0: CHECK(arg==0x31); ++leaves; pop=8; break;
+    case 0x450C30: pop=4; eax=MEM32(0xD62108)==7 && MEM32(0x43000+0xB0)?0:UINT32_MAX; break;
+    case 0x487120: eax=MEM32(0xD62108)==6?2:!refuse; break;
+    case 0x467B80: pop=8; break;
+    case 0x486860: pop=4; CHECK((int)arg==selection(MODES)); break;
+    case 0x486DC0: eax=1; break;
+    case 0x4855D0: /* Track list rebuilding and 45E260 selection reset. */
+        ++reset_count; MEM32(TRACKS+88)=MEM32(TRACKS+96)=MEM32(TRACKS+104)=0; break;
+    case 0x479E80: refresh=selection(MEM32(SCREEN+576)?TRACKS:MODES); break;
+    case 0x485720: ++launches; launched=selection(TRACKS); break;
+    case 0x4576D0: pop=4; break;
+    REAL(0047B4B0); REAL(0047B2B0);
+    case 0x774B40: eax=0x46000; pop=4; break;
+    case 0x779460:
+        if(in_event) { event_record=ecx; eax=event_denied; }
+        else { help=ecx; eax=0; }
+        break;
+    case 0x52FC60: break;
+    case 0x47B7E0: break;
+    case 0x83DFD0: eax=0; break;
+    case 0xA28A70: eax=0x43000; break;
+    case 0x7837E0: case 0x78FC70: case 0x479860:
+    case 0xA26A60: case 0x772EB0: break;
+    default: fprintf(stderr,"unhandled guest call %08X (%s)\n",va,scenario); abort();
+    }
+    esp+=4+pop;
+}
+static uint32_t void_call_guest_this(uint32_t va,uint32_t self,int n,const uint32_t *args)
+{
+    uint32_t sp=esp;
+    while(n) PUSH32(esp,args[--n]);
+    ecx=self; invoke(va);
+    if (esp!=sp) abort();
+    return eax;
+}
+static void widgets(uint32_t m,int n,float x,float y)
+{
+    MEM32(m)=0xBABBD4; MEM32(m+124)=MEM32(m+208)=n;
+    MEM32(m+100)=m+256; MEM32(m+120)=m+512; MEM32(m+212)=m+768;
+    MEM32(m+132)=BEHAVIOUR; MEM32(m+232)=MEM32(0xBA0B20);
+    for(int i=0;i<n;++i) {
+        uint32_t model=m+2048+256*i;
+        MEM32(m+768+i*4)=i; MEM32(m+512+i*4)=m+1024+i*4; MEM32(m+1024+i*4)=model;
+        MEM32(model+80)=VIEW;
+        float px=2*(x+.2f*i)-1, py=1-2*y;
+        MEMF(model+84)=px-.08f; MEMF(model+100)=px+.08f;
+        MEMF(model+88)=py-.08f; MEMF(model+104)=py+.08f;
+    }
+}
+static void tick(void);
+static void setup(uint32_t vt,int tracks,int saved)
+{
+    /* The previous case drained completely. Do not mask state leaks by
+     * replacing the production gesture, queue or dispatch state. */
+    CHECK(ui_count==0 && !finger.down);
+    /* Different test cases reuse the same addresses. Announce destruction
+     * through the real no-receiver path before constructing another screen. */
+    if(cases) { MEM32(NODE+148)=0; tick(); }
+    memset(GPTR(FE),0,0x40000);
+    MEM32(P_FRONTEND)=FE; MEM32(P_PADS)=PADS; MEM32(P_LAYERS)=LAYERS; MEM32(P_POPUP)=UINT32_MAX;
+    MEM32(FE+12)=NODE; MEM32(NODE+148)=SCREEN; MEM32(SCREEN)=vt; MEM32(SCREEN+144)=2;
+    MEM32(SCREEN+576)=tracks; MEM32(SCREEN+320)=TRACKS; MEM32(SCREEN+432)=MODES;
+    MEM32(SCREEN+420)=saved; MEM32(SCREEN+328)=3; MEM32(SCREEN+332)=RECORDS;
+    MEM32(SCREEN+312)=0x44000; MEM32(SCREEN+396)=TRACKS; MEM8(SCREEN+412)=1;
+    MEM32(BEHAVIOUR)=BEHAVIOUR+32; MEM32(BEHAVIOUR+48)=NEIGHBOUR;
+    MEMF(VIEW+408)=MEMF(VIEW+428)=MEMF(VIEW+468)=1;
+    MEMF(0xBA0B20)=1; MEMF(0xBABBA0)=2;
+    /* More modes than tracks. Dispatch must use +576, not visible counts. */
+    widgets(MODES,4,.2f,.2f); widgets(TRACKS,3,.5f,.5f);
+    MEM32(TRACKS+88)=tracks?saved:0xffff;
+    MEM32(vt+44)=vt==V_QUICK?0x47A290:vt==V_EVENT?0x47C1E0:0x47D290;
+    MEM32(0xD62108)=leaves=0;
+    MEM32(0xD8B7E4)=0x43000; MEM32(0xD584E0)=0x49000;
+    event_reads=event_writes=event_denied=event_record=0;
+    if(vt==V_POPUP3D) {
+        MEM32(vt+44)=0x46D490; MEM32(SCREEN+316)=1; MEM32(SCREEN+320)=2;
+        MEM8(SCREEN+333)=MEM8(SCREEN+334)=1;
+    }
+    if(vt==V_EVENT) {
+        MEM32(SCREEN+372)=3; MEM32(0x49000+16)=UINT32_MAX;
+        MEM32(SCREEN+152)=0x47000; MEM32(SCREEN+376)=0x45000;
+        MEM32(0x46000+8)=0x46100;
+        for(int i=0;i<3;++i) {
+            MEM32(0x45000+i*4)=i; MEM32(0x46100+i*4)=0x48000+i*256;
+        }
+    }
+    if(vt==V_LEADER) {
+        MEM32(vt+44)=0x46F700; MEM32(SCREEN+308)=TRACKS;
+        MEM32(SCREEN+0x1D68)=3; MEM32(SCREEN+0x1D6C)=saved;
+    }
+    MEM8(0xD0A244)=1; ss_ui_touch_size(150,75);
+    esp=STACK; vertical=launches=reset_count=refuse=0; launched=detail=help=refresh=-1;
+    ++cases;
+}
+typedef struct { int action; float x,y; unsigned ms; } sample;
+static void send_sample(sample e);
+static void gap(int early,int late,const sample *a,int n)
+{
+    memset(GPTR(PADS),0,40);
+    if(early>=0) MEM8(PADS+early)=1;
+    poll_exit();
+    for(int i=0;i<n;++i) send_sample(a[i]);
+    if(late>=0) MEM8(PADS+late)=1;
+    if(clone_id==0) tail0(); else if(clone_id==1) tail1(); else tail2();
+    CHECK(esp==STACK);
+    if(MEM32(SCREEN)==V_EVENT && MEM32(SCREEN+144)==2) {
+        uint32_t dt=0;
+        void_call_guest_this(0x47C150,SCREEN,1,&dt);
+        MEM8(TRACKS+108)=0;
+    }
+}
+static void frame(int early,int late) { gap(early,late,NULL,0); }
+static void tick(void) { frame(-1,-1); }
+static void settle(void) { for(int i=0;i<5;++i) tick(); }
+/* producer samples */
+#define S {EV_SLOP,.02f,.04f}
+#define D(x,y) {EV_DOWN,x,y}
+#define U(x,y) {EV_UP,x,y}
+#define M(x,y) {EV_MOVE,x,y}
+#define C {EV_CANCEL,0,0}
+#define T(i) S,D(.5f+.2f*(i),.5f),U(.5f+.2f*(i),.5f)
+#define R(i) S,D(.2f+.2f*(i),.2f),U(.2f+.2f*(i),.2f)
+#define LEN(a) (int)(sizeof(a)/sizeof((a)[0]))
+static void send_sample(sample e)
+{
+    static unsigned ms;
+    Java_org_splitsecond_port_GameActivity_nativeUiTouch(NULL,NULL,e.action,e.x,e.y,e.ms?e.ms:(ms+=8));
+}
+static void packet(const sample *a,int n,unsigned mask)
+{
+    for(int i=0;i<n;++i) {
+        send_sample(a[i]);
+        if(mask&(1u<<i)) tick();
+    }
+}
+#define SEND(a) packet(a,LEN(a),0)
+static void lose_focus(void)
+{
+#ifdef PRODUCER_INPUT
+    packet(j_loss,LOSS_SIZE,0);
+#else
+    send_sample((sample){6,0,0});
+#endif
+}
+static void lose_then_resume(void)
+{
+    const sample fresh[]={T(0)};
+    lose_focus(); SEND(fresh);
+}
+static void resume_on_track_one(void)
+{
+    const sample fresh[]={T(1)};
+    lose_focus(); SEND(fresh);
+}
+
+static void schedules(void)
+{
+    /* Expectations are explicit outcomes. No reimplementation of gesture
+     * arithmetic or of the screen state machine is used to calculate them. */
+    const sample diagonal[]={S,D(.5f,.5f),M(.482f,.524f),U(.482f,.524f),T(0)};
+    const sample flick[]={S,D(.5f,.5f),U(.47f,.5f),T(1)};
+    const sample reversal[]={S,D(.5f,.5f),M(.47f,.5f),M(.27f,.5f),M(.44f,.5f),U(.44f,.5f),T(1)};
+    const sample outback[]={S,D(.5f,.5f),M(.47f,.5f),M(.5f,.5f),U(.5f,.5f)};
+    const sample cross[]={R(0),T(0)};
+    const sample active[]={R(0),T(1)};
+    const sample repeat[]={T(1),T(1)};
+    const sample distinct[]={T(1),T(2)};
+    const sample reverse[]={R(1),R(1)};
+    const sample held[]={T(2),S,D(.9f,.5f),C};
+    const sample heldA[]={T(0),S,D(.5f,.5f),C};
+    const sample longCancel[]={S,D(.5f,.5f),M(.08f,.5f),C};
+    const sample sw[]={T(0),S,D(.5f,.5f),M(.47f,.5f),U(.47f,.5f)};
+    const sample sameMode[]={R(0),R(0)};
+    const sample modeReversal[]={S,D(.2f,.2f),M(-.03f,.2f),U(.2f,.2f),R(0)};
+    const sample backward[]={S,D(.9f,.5f),M(.45f,.5f),U(.95f,.5f)};
+    const sample grid[]={S,D(.5f,.5f),U(.49f,.455f)};
+    const sample third[]={R(1),T(1),T(1)};
+    const sample old[]={T(2),T(0)};
+    struct { const char *name; const sample *events; int n,tracks,saved,final,mode,start,grid; } tests[]={
+#define CASE(x) #x,x,LEN(x)
+        {CASE(diagonal),1,0,0,0,-1,0}, {CASE(flick),1,0,1,0,1,0},
+        {CASE(reversal),1,0,1,0,-1,0}, {CASE(outback),1,0,0,0,-1,0},
+        {CASE(cross),1,0,0,0,-1,0}, {CASE(active),0,0,1,0,-1,0},
+        {CASE(repeat),0,0,1,0,1,0}, {CASE(distinct),0,0,2,0,-1,0},
+        {CASE(reverse),1,2,0,1,-1,0}, {CASE(held),0,0,2,0,-1,0},
+        {CASE(heldA),1,0,0,0,0,0}, {CASE(longCancel),1,0,0,0,-1,0},
+        {CASE(sw),0,0,1,0,-1,0}, {CASE(sameMode),1,2,2,0,-1,0},
+        {CASE(modeReversal),0,2,2,0,-1,0}, {CASE(backward),1,2,2,0,-1,0},
+        {CASE(grid),1,0,1,0,-1,1}, {CASE(third),1,2,1,1,1,0},
+        {CASE(old),1,0,0,0,-1,0}
+    };
+    for(int t=0;t<LEN(tests);++t) {
+        scenario=tests[t].name;
+        int n=tests[t].n;
+        for(cut=0;cut<(1u<<(n-1));++cut) {
+            setup(V_QUICK,tests[t].tracks,tests[t].saved);
+            vertical=tests[t].grid;
+            packet(tests[t].events,n,cut);
+            settle();
+            /* An observed MOVE already ran the guest handler. CANCEL drops
+             * remaining steps. Reversing a mode rebuilds its track list twice. */
+            int cancelled_after_move=tests[t].events==longCancel && (cut&4);
+            int changed_mode=tests[t].events==modeReversal && (cut&4);
+            int expected=cancelled_after_move?2:changed_mode?0:tests[t].final;
+            CHECK(MEM32(SCREEN+576)==1 && selection(TRACKS)==expected);
+            CHECK(selection(MODES)==tests[t].mode);
+            CHECK(launches==(tests[t].start>=0) && launched==tests[t].start);
+            CHECK(reset_count==(changed_mode?2:tests[t].mode));
+        }
+    }
+}
+static void controls(void)
+{
+    const sample first[]={T(1)}, second[]={T(2)}, focus[]={T(0)}, pair[]={T(1),T(1)};
+    const sample down[]={S,D(.5f,.5f)}, up[]={U(.5f,.5f)}, cancel[]={C};
+    const sample diag[]={S,D(.5f,.5f),M(.482f,.524f),U(.482f,.524f)};
+    const sample moved[]={S,D(.5f,.5f),M(.47f,.5f),M(.5f,.5f),U(.5f,.5f)};
+    scenario="diagonal and first tap"; setup(V_QUICK,1,0);
+    SEND(diag); tick(); CHECK(selection(TRACKS)==1 && refresh==1 && launches==0);
+    SEND(focus); tick(); CHECK(selection(TRACKS)==0 && launches==0);
+    scenario="move out/back"; setup(V_QUICK,1,0);
+    SEND(moved); settle(); CHECK(!launches && selection(TRACKS)==0);
+    scenario="stale event details"; setup(V_EVENT,1,0);
+    SEND(second); tick(); CHECK(selection(TRACKS)==2 && detail==0x48200 && help==0x48200);
+    SEND(focus); tick(); CHECK(selection(TRACKS)==0 && detail==0x48000 && help==0x48000);
+    MEM32(0x45004)=2; /* Detail uses the map. Help reads the menu ID directly. */
+    SEND(first); tick(); CHECK(selection(TRACKS)==1 && detail==0x48200 && help==0x48100);
+    scenario="held after Episode selection"; setup(V_EPISODE,1,0);
+    SEND(second); SEND(down); tick(); CHECK(selection(TRACKS)==2);
+    tick(); SEND(cancel); settle(); CHECK(selection(TRACKS)==2);
+    scenario="interrupted full queue"; setup(V_QUICK,1,0);
+    MEM32(TRACKS+96)=3; MEM32(TRACKS+256)=1; MEM32(TRACKS+260)=2; MEM32(TRACKS+264)=1;
+    MEMF(TRACKS+104)=.65f; MEMF(TRACKS+232)=2;
+    SEND(second); tick();
+    CHECK(selection(TRACKS)==2 && MEMF(TRACKS+104)==0 && MEMF(TRACKS+232)==1);
+    SEND(first); tick(); CHECK(selection(TRACKS)==1 && !launches);
+    scenario="interrupt fast queue with row transfer"; setup(V_QUICK,1,0);
+    const sample across[]={R(0),R(0)};
+    MEM32(TRACKS+96)=2; MEM32(TRACKS+256)=1; MEM32(TRACKS+260)=2; MEMF(TRACKS+232)=2;
+    SEND(across); settle();
+    CHECK(selection(TRACKS)==2 && MEMF(TRACKS+232)==1 && !launches);
+    scenario="real queue drained before second tap"; setup(V_QUICK,1,0);
+    SEND(first); tick(); CHECK(selection(TRACKS)==1);
+    MEM32(TRACKS+88)=1; MEM32(TRACKS+96)=0;
+    SEND(first); tick(); CHECK(launches==1 && launched==1);
+    scenario="refusal clears transfer"; setup(V_QUICK,0,0);
+    refuse=1; SEND(pair); tick(); refuse=0; settle();
+    CHECK(!launches && !MEM32(SCREEN+576));
+    scenario="gate skipped and reopened with external swap"; setup(V_QUICK,0,0);
+    MEM8(0xD0A244)=0; SEND(pair); tick();
+    MEM8(0xD0A244)=1; MEM32(SCREEN+576)=1; MEM32(TRACKS+88)=0;
+    settle(); CHECK(!launches && selection(TRACKS)==0);
+    scenario="receiver changes after frame"; setup(V_QUICK,1,0);
+    SEND(focus); memset(GPTR(PADS),0,40); poll_exit(); MEM32(SCREEN+576)=0;
+    if(clone_id==0) tail0(); else if(clone_id==1) tail1(); else tail2();
+    CHECK(!launches && !MEM32(SCREEN+576));
+    scenario="missed dispatch followed by fresh input"; setup(V_QUICK,1,0);
+    SEND(pair); memset(GPTR(PADS),0,40); poll_exit();
+    SEND(second); settle(); CHECK(!launches && selection(TRACKS)==2);
+    scenario="held across animation drain"; setup(V_QUICK,1,0);
+    SEND(first); tick();
+    const sample hold[]={S,D(.7f,.5f)}, release[]={U(.7f,.5f)};
+    SEND(hold); tick(); MEM32(TRACKS+88)=1; MEM32(TRACKS+96)=0; settle();
+    SEND(release); tick(); CHECK(launches==1 && launched==1);
+    scenario="queued target lost while held"; setup(V_QUICK,1,0);
+    SEND(first); tick(); SEND(hold); tick(); MEM32(TRACKS+96)=0;
+    SEND(release); settle(); CHECK(!launches && selection(TRACKS)==0);
+    scenario="overflow cancels pairing"; setup(V_QUICK,1,0);
+    SEND(down); tick();
+    for(int i=0;i<128;++i) send_sample((sample)S);
+    SEND(up); settle(); CHECK(!launches);
+    scenario="hardware owns frame"; setup(V_QUICK,1,0);
+    SEND(focus); frame(-1,5); settle(); CHECK(!launches && selection(TRACKS)==1);
+    scenario="held across physical input"; setup(V_QUICK,1,0);
+    SEND(down); tick(); frame(15,-1); SEND(up); settle(); CHECK(!launches);
+    scenario="held across row change"; setup(V_QUICK,1,0);
+    SEND(down); tick(); MEM32(SCREEN+576)=0; SEND(up); settle(); CHECK(!MEM32(SCREEN+576));
+    scenario="owner loss and stale prefix"; setup(V_QUICK,1,0);
+    SEND(pair); tick(); MEM32(NODE+148)=0; tick(); MEM32(NODE+148)=SCREEN; settle();
+    CHECK(!launches); SEND(first); tick(); CHECK(launches==1 && launched==1);
+    scenario="modal blocks"; setup(V_QUICK,1,0);
+    SEND(pair); tick(); MEM32(P_POPUP)=0; tick(); MEM32(P_POPUP)=UINT32_MAX; settle();
+    CHECK(!launches);
+    scenario="refused staged step restores state"; setup(V_EVENT,1,0);
+    MEM8(SCREEN+412)=0; MEMF(TRACKS+104)=.6f; MEMF(TRACKS+232)=2;
+    SEND(second); tick();
+    CHECK(selection(TRACKS)==0 && MEMF(TRACKS+104)==.6f && MEMF(TRACKS+232)==2);
+    scenario="physical slots with silent handler";
+    for(int i=0;i<40;++i) for(int late=0;late<=1;++late) {
+        setup(V_EVENT,1,0); MEM8(SCREEN+412)=0;
+        SEND(second); frame(late?-1:i,late?i:-1);
+        for(int k=0;k<40;++k) CHECK(MEM8(PADS+k)==(k==i));
+        CHECK(selection(TRACKS)==0);
+    }
+    scenario="locked track"; setup(V_QUICK,1,0); MEM8(RECORDS+4)=1;
+    SEND(focus); tick(); CHECK(!launches);
+    ss_port_cheats_set(0,100,0,1);
+    local_session=1; SEND(focus); tick(); CHECK(!launches);
+    local_session=0; ss_port_progress_begin(); SEND(focus); tick(); CHECK(!launches);
+    ss_port_progress_end(); SEND(focus); tick(); CHECK(launches==1 && launched==0);
+    ss_port_cheats_set(0,100,0,0);
+    SEND(focus); tick(); CHECK(launches==1 && MEM8(RECORDS+4)==1 && !MEM8(0xD62EE4));
+}
+static void down_during_call(void)
+{
+    const sample down[]={S,D(.5f,.5f)}; SEND(down);
+}
+static void overlap(void)
+{
+    const sample same[]={T(0)}, right[]={T(1)};
+    scenario="hardware crosses DOWN";
+    for(int late=0;late<=1;++late) {
+        setup(V_QUICK,0,0);
+        inject_down=1;
+        frame(late?-1:0,late?0:-1);
+        CHECK(!inject_down && MEM32(SCREEN+576)==1 && !launches);
+        tick(); send_sample(same[2]); settle(); CHECK(!launches);
+        SEND(same); tick(); CHECK(launches==1);
+    }
+    for(int late=0;late<=1;++late) for(int key=0;key<=5;key+=5)
+    for(int pre=0;pre<=1;++pre) for(int split=0;split<3;++split) {
+        const sample *a=key?right:same;
+        int n=split?2:3;
+        setup(V_QUICK,key!=0,0);
+        if(pre) packet(a,n,0);
+        gap(late?-1:key,late?key:-1,a,pre?0:n);
+        CHECK(MEM32(SCREEN+576)==1 && selection(TRACKS)==(key!=0) && !launches);
+        if(split==2) tick();
+        if(split) send_sample(a[2]);
+        settle(); CHECK(!launches);
+        packet(a,3,split?3:0); settle();
+        CHECK(launches==1 && launched==(key!=0));
+    }
+    for(int slot=1;slot<4;++slot) for(int late=0;late<=1;++late) {
+        setup(V_QUICK,1,0);
+        gap(late?-1:slot*10,late?slot*10:-1,same,2);
+        send_sample(same[2]); settle(); CHECK(!launches);
+    }
+    for(int i=0;i<40;++i) {
+        setup(V_EVENT,1,0); MEM8(SCREEN+412)=0;
+        gap(-1,i,right,3); MEM8(SCREEN+412)=1;
+        settle(); CHECK(selection(TRACKS)==0);
+    }
+    setup(V_QUICK,1,0); MEM8(0xD0A244)=0;
+    gap(-1,-1,same,2); MEM8(0xD0A244)=1;
+    send_sample(same[2]); settle(); CHECK(!launches);
+}
+static void focus_overlap(void)
+{
+#ifdef PRODUCER_INPUT
+    const sample *zero=j_resume0, *one=j_resume1;
+    CHECK(LEN(j_resume0)==3 && LEN(j_resume1)==3 && LOSS_SIZE<=1);
+#else
+    const sample zero[]={T(0)},one[]={T(1)};
+#endif
+    scenario="focus loss between physical poll and dispatch";
+    for(int right=0;right<=1;++right) for(int late=0;late<=1;++late)
+    for(int complete=0;complete<=1;++complete) {
+        const sample *tap=right?one:zero;
+        int key=right?5:0;
+        sample between[4]; int n=0;
+#ifdef PRODUCER_INPUT
+        if(LOSS_SIZE) between[n++]=j_loss[0];
+#else
+        between[n++]=(sample){6,0,0};
+#endif
+        for(int i=0;i<2+complete;++i) between[n++]=tap[i];
+        setup(V_QUICK,right,0);
+        gap(late?-1:key,late?key:-1,between,n);
+        CHECK(MEM32(SCREEN+576)==1 && selection(TRACKS)==right && !launches);
+        if(!complete) send_sample(tap[2]);
+        tick(); CHECK(!launches);
+        packet(tap,3,0); tick(); CHECK(launches==1 && launched==right);
+        if(right) {
+            scenario="Event physical Right, interrupted touch, independent mapped Accept";
+            setup(V_EVENT,1,0); MEM32(0x45004)=2;
+            gap(late?-1:key,late?key:-1,between,n);
+            CHECK(selection(TRACKS)==1 && detail==0x48200 && help==0x48100);
+            if(!complete) send_sample(tap[2]);
+            tick(); CHECK(!event_reads && !event_writes);
+            packet(tap,3,0); tick();
+            CHECK(event_reads==2 && event_writes==1 && MEM32(0x49000+16)==2);
+        }
+    }
+    scenario="focus loss after button injection but before the handler";
+    for(int physical=0;physical<=1;++physical) {
+        setup(V_QUICK,1,0);
+        if(!physical) packet(one,3,0);
+        lose_at_entry=1; frame(physical?5:-1,-1);
+        CHECK(!lose_at_entry && selection(TRACKS)==1 && !launches);
+        tick(); CHECK(!launches);
+        packet(one,3,0); tick(); CHECK(launches==1 && launched==1);
+    }
+    scenario="focus loss and resume on unchanged receiver";
+    setup(V_QUICK,1,0);
+    lose_focus(); packet(zero,3,0); tick(); CHECK(launches==1 && launched==0);
+}
+static void handoffs(void)
+{
+    const sample first[]={T(1)},second[]={T(2)};
+    scenario="physical Back then Accept";
+    for(int late=0;late<=1;++late) for(int actual=0;actual<=1;++actual) {
+        setup(V_QUICK,1,0);
+        if(actual) { SEND(first); tick(); SEND(second); tick(); }
+        else {
+            MEM32(TRACKS+96)=2; MEM32(TRACKS+256)=1; MEM32(TRACKS+260)=2; MEMF(TRACKS+232)=2;
+        }
+        CHECK(selection(TRACKS)==2 && MEMF(TRACKS+232)==2);
+        frame(late?-1:1,late?1:-1);
+        CHECK(!MEM32(SCREEN+576) && MEM32(SCREEN+420)==2 && MEMF(TRACKS+232)==1);
+        frame(late?-1:0,late?0:-1);
+        CHECK(MEM32(SCREEN+576)==1 && selection(TRACKS)==2 && !launches);
+        CHECK(!MEM32(TRACKS+96) && MEMF(TRACKS+232)==1);
+        SEND(first); tick(); CHECK(selection(TRACKS)==1 && MEMF(TRACKS+232)==1);
+    }
+    setup(V_QUICK,1,0); MEMF(TRACKS+232)=1.25f;
+    frame(1,-1); frame(0,-1); CHECK(MEMF(TRACKS+232)==1.25f);
+}
+static void leaderboard(void)
+{
+    const sample across[]={S,D(.7f,.5f),M(.5f,.5f),U(.3f,.5f)};
+    const sample toEnd[]={T(2)},back[]={T(0)};
+    scenario="leaderboard carousel and record selector";
+    for(int direct=0;direct<=1;++direct) for(int drain=0;drain<=1;++drain)
+    for(cut=0;cut<(direct?4u:8u);++cut) {
+        setup(V_LEADER,1,0);
+        packet(direct?toEnd:across,direct?LEN(toEnd):LEN(across),cut);
+        if(!drain) SEND(back);
+        if(direct || !(cut&4)) tick(); /* a tick after MOVE already took the first step */
+        CHECK(selection(TRACKS)==1 && MEM32(SCREEN+0x1D6C)==1 && MEM8(SCREEN+0x6EC4));
+        MEM8(SCREEN+0x6EC4)=0; tick();
+        CHECK(selection(TRACKS)==2 && MEM32(SCREEN+0x1D6C)==2 && MEM8(SCREEN+0x6EC4));
+        if(drain) { MEM32(TRACKS+88)=2; MEM32(TRACKS+96)=0; MEMF(TRACKS+232)=1; SEND(back); }
+        tick(); CHECK(selection(TRACKS)==1 && MEM32(SCREEN+0x1D6C)==1);
+        settle(); CHECK(!selection(TRACKS) && !MEM32(SCREEN+0x1D6C));
+    }
+    setup(V_LEADER,1,0); SEND(across); tick(); frame(10,-1); settle();
+    CHECK(selection(TRACKS)==1 && MEM32(SCREEN+0x1D6C)==1);
+}
+static void live_swipe(void)
+{
+    const sample start[]={S,D(.5f,.5f)},short_move[]={M(.47f,.5f)},far[]={M(.10f,.5f)};
+    const sample back[]={M(.30f,.5f)},end[]={U(.30f,.5f)},cancel[]={C};
+    scenario="live carousel, reverse and release";
+    setup(V_QUICK,1,0); SEND(start); tick(); CHECK(!selection(TRACKS));
+    SEND(short_move); tick(); CHECK(selection(TRACKS)==1 && refresh==1 && finger.down);
+    SEND(short_move); tick(); CHECK(selection(TRACKS)==1 && !launches);
+    SEND(far); tick(); CHECK(selection(TRACKS)==2 && refresh==2);
+    SEND(back); tick(); CHECK(selection(TRACKS)==1 && refresh==1);
+    SEND(end); settle(); CHECK(selection(TRACKS)==1 && !launches && !finger.down);
+    scenario="live vertical grid";
+    setup(V_QUICK,1,0); vertical=1;
+    const sample up[]={M(.5f,.455f)},home[]={M(.5f,.5f)},release[]={U(.5f,.5f)};
+    SEND(start); SEND(up); tick(); CHECK(selection(TRACKS)==1 && refresh==1);
+    SEND(home); tick(); CHECK(!selection(TRACKS) && !launches);
+    SEND(release); settle(); CHECK(!selection(TRACKS) && !launches);
+    scenario="live event details";
+    setup(V_EVENT,1,0); SEND(start); SEND(short_move); tick();
+    CHECK(selection(TRACKS)==1 && detail==0x48100 && help==0x48100);
+    SEND(far); tick(); CHECK(selection(TRACKS)==2 && detail==0x48200 && help==0x48200);
+    SEND(cancel); settle(); CHECK(selection(TRACKS)==2 && !event_writes);
+    scenario="live leaderboard cancels unfinished movement";
+    setup(V_LEADER,1,0); SEND(start); SEND(far); tick();
+    CHECK(selection(TRACKS)==1 && MEM32(SCREEN+0x1D6C)==1);
+    SEND(cancel); settle(); CHECK(selection(TRACKS)==1 && MEM32(SCREEN+0x1D6C)==1);
+    scenario="leaderboard rows independent of carousel";
+    setup(V_LEADER,1,1); MEM32(SCREEN+0x6EB4)=3;
+    SEND(start); SEND(up); tick();
+    CHECK(MEM32(SCREEN+0x6EB4)==4 && selection(TRACKS)==1 && MEM8(PADS+7));
+    SEND(home); tick(); CHECK(MEM32(SCREEN+0x6EB4)==3 && MEM8(PADS+6));
+    SEND(release); settle(); CHECK(MEM32(SCREEN+0x6EB4)==3 && selection(TRACKS)==1);
+    scenario="short popup list follows the finger";
+    setup(V_POPUP3D,0,0); tick(); SEND(start); SEND(up); tick();
+    CHECK(!MEM32(SCREEN+316) && MEM8(PADS+6));
+    SEND(home); tick(); CHECK(MEM32(SCREEN+316)==1 && MEM8(PADS+7));
+    SEND(release); settle(); CHECK(MEM32(SCREEN+316)==1 && !leaves);
+    scenario="return after dragging past end of popup";
+    const sample past[]={M(.5f,.56f)};
+    SEND(start); SEND(past); tick(); CHECK(MEM32(SCREEN+316)==1 && !MEM8(PADS+7));
+    SEND(home); tick(); CHECK(MEM32(SCREEN+316)==1 && !MEM8(PADS+6));
+    SEND(release); settle(); CHECK(MEM32(SCREEN+316)==1 && !leaves);
+    scenario="short and scrolling pause pages";
+    for(int long_page=0;long_page<=1;++long_page) {
+        setup(L_PAUSE,0,0);
+        MEM32(FE+0x14)=1; MEM32(LAYERS+12)=SCREEN; MEM32(SCREEN+0x58)=2;
+        pp.layer=SCREEN; pp.root=1;
+        pg.page=pg.view=1; pg.n=long_page?10:3; pg.focus[1]=1;
+        memset(GPTR(PADS),0,40);
+        SEND(start); SEND(up); poll_exit();
+        CHECK(pg.focus[1]==(long_page?2:0) && !pad_mask(PADS));
+        SEND(home); poll_exit(); CHECK(pg.focus[1]==1 && !pad_mask(PADS));
+        SEND(release); poll_exit(); CHECK(pg.focus[1]==1 && !pad_mask(PADS));
+        pg.page=pg.view=pg.n=pp.layer=pp.root=0;
+        MEM32(FE+0x14)=MEM32(LAYERS+12)=0;
+    }
+}
+static void stale_content(void)
+{
+    const sample tap[]={T(1)};
+    scenario="held record replaced";
+    for(int kind=0;kind<8;++kind) for(int split=0;split<=1;++split) {
+        setup(V_QUICK,kind!=5,kind==6?0:1);
+        if(kind==7) MEM32(TRACKS+124)=1;
+        MEM32(RECORDS+8)=0x47000;
+        packet(tap,2,split); tick();
+        switch(kind) {
+        case 0: MEM32(SCREEN+332)=0x45000; break;
+        case 1: MEM32(RECORDS+8)=0x48000; break;
+        case 2: MEM32(TRACKS+124)=1; break;
+        case 3: MEM32(SCREEN+328)=1; break;
+        case 4: MEM32(MODES+88)=1; break;
+        case 5: MEM32(SCREEN+420)=0; break;
+        case 6: MEM32(RECORDS+8)=0x48000; break;
+        }
+        send_sample(tap[2]); settle();
+        CHECK(!launches && MEM32(SCREEN+576)==(kind!=5));
+        if(kind==6) CHECK(selection(TRACKS)==0);
+    }
+}
+static void transitions(void)
+{
+    const sample toTrack[]={T(0)},toMode[]={R(0)};
+    scenario="inactive tap cannot request a different screen";
+    for(cut=0;cut<4;++cut) for(int tracks=0;tracks<=1;++tracks) {
+        setup(V_QUICK,tracks,0);
+        MEM32(0xD62108)=6+tracks; MEM32(0x43000+0xB0)=1;
+        packet(tracks?toMode:toTrack,3,cut); settle();
+        CHECK(!leaves && !launches && MEM32(SCREEN+576)==tracks);
+        /* Physical buttons retain the real handler's distinct exit paths. */
+        frame(tracks,-1); CHECK(leaves==1);
+    }
+}
+static void popup(void)
+{
+    scenario="popup row focus then accept"; setup(V_POPUP3D,0,0);
+    tick(); /* let the previous menu release ownership before supplying a hit */
+    uint32_t press=0;
+    ui_hit h={.kind=H_ROW,.row=&rows3d[0],.target=0};
+    CHECK(h.row->vt==V_POPUP3D);
+    h.focused=hit_focused(&h,0,SCREEN); activate(&h,0,SCREEN,&press);
+    tick(); CHECK(!press && MEM8(PADS+6) && !MEM32(SCREEN+316));
+    tick(); CHECK(!MEM8(PADS) && !leaves);
+    h.focused=hit_focused(&h,0,SCREEN); activate(&h,0,SCREEN,&press);
+    tick(); CHECK(!press && MEM8(PADS) && leaves==1);
+}
+#ifdef PRODUCER_INPUT
+static void producer(void)
+{
+    scenario="Java producer through JNI and dispatch";
+    CHECK(LEN(j_pair)==6 && j_pair[1].action==EV_DOWN);
+    setup(V_QUICK,1,0); SEND(j_pair); tick(); lose_focus(); settle();
+    CHECK(selection(TRACKS)==1 && !launches);
+    packet(j_pair,3,0); tick(); CHECK(launches==1 && launched==1);
+    setup(V_LEADER,1,0); SEND(j_two); tick(); lose_focus(); settle();
+    CHECK(selection(TRACKS)==1 && MEM32(SCREEN+0x1D6C)==1);
+    for(int split=0;split<=1;++split) {
+        setup(V_QUICK,1,0);
+        gap(-1,5,j_pair,split?2:3);
+        if(split) send_sample(j_pair[2]);
+        settle(); CHECK(!launches && selection(TRACKS)==1);
+        packet(j_pair+3,3,split?3:0); settle();
+        CHECK(launches==1 && launched==1);
+    }
+    for(cut=0;cut<(1u<<(LEN(j_fast)-1));++cut) {
+        setup(V_QUICK,1,0); packet(j_fast,LEN(j_fast),cut); settle();
+        CHECK(selection(TRACKS)==2 && MEMF(TRACKS+232)==2);
+        frame(1,-1); frame(-1,0);
+        CHECK(selection(TRACKS)==2 && MEMF(TRACKS+232)==1 && !launches);
+    }
+    const struct { const sample *a; int n,tracks,final,accepted; } tests[]={
+        {j_diagonal,LEN(j_diagonal),1,1,0},{j_exact,LEN(j_exact),1,0,1},
+        {j_history,LEN(j_history),1,0,0},{j_two,LEN(j_two),1,2,0},
+        {j_cancel,LEN(j_cancel),1,0,0},{j_pair,LEN(j_pair),0,1,1}
+    };
+    for(int i=0;i<LEN(tests);++i) for(cut=0;cut<(1u<<(tests[i].n-1));++cut) {
+        setup(i==3?V_LEADER:V_QUICK,tests[i].tracks,0);
+        packet(tests[i].a,tests[i].n,cut); settle();
+        CHECK(selection(TRACKS)==tests[i].final && launches==tests[i].accepted);
+        if(i==3) CHECK(MEM32(SCREEN+0x1D6C)==2);
+    }
+}
+#endif
+static void pending_down(void)
+{
+    const sample first[]={T(1)},down[]={S,D(.5f,.5f)},up[]={U(.5f,.5f)},fresh[]={T(0)};
+    scenario="restored base before DOWN drain";
+    for(int split=0;split<3;++split) {
+        setup(V_QUICK,1,0); SEND(first); tick();
+        CHECK(selection(TRACKS)==1 && MEM32(TRACKS+96)==1);
+        SEND(down);
+        if(split==2) tick();
+        MEM32(TRACKS+96)=0;
+        if(split==1) tick();
+        SEND(up); tick();
+        CHECK(!launches && selection(TRACKS)==0);
+        SEND(fresh); tick(); CHECK(launches==1 && launched==0);
+    }
+    scenario="pending DOWN during same-tail drain";
+    setup(V_QUICK,1,0); SEND(first); tick(); packet(first,2,0);
+    MEM32(TRACKS+88)=1; MEM32(TRACKS+96)=0;
+    send_sample(first[2]); tick(); CHECK(launches==1 && launched==1);
+    scenario="interrupted physical move";
+    setup(V_QUICK,1,0); frame(5,-1); SEND(down);
+    CHECK(selection(TRACKS)==1); MEM32(TRACKS+96)=0; SEND(up); tick();
+    CHECK(!launches); SEND(fresh); tick(); CHECK(launches==1);
+    scenario="fresh input after interruption observed at poll";
+    setup(V_QUICK,1,0); SEND(first); tick(); SEND(down);
+    MEM32(TRACKS+96)=0; SEND(up); gap(-1,-1,fresh,LEN(fresh));
+    CHECK(!launches); tick(); CHECK(launches==1 && launched==0);
+    scenario="interruption across missed exit";
+    setup(V_QUICK,1,0); SEND(first); tick();
+    memset(GPTR(PADS),0,40); poll_exit();
+    SEND(down); MEM32(TRACKS+96)=0; SEND(up); tick();
+    CHECK(!launches); SEND(fresh); tick(); CHECK(launches==1);
+    scenario="guest snap before next input";
+    setup(V_QUICK,1,0); SEND(first); SEND(fresh); update_snap=1; tick();
+    CHECK(selection(TRACKS)==0 && !launches);
+    SEND(fresh); tick(); CHECK(launches==1 && launched==0);
+    settle(); CHECK(launches==1);
+    scenario="guest snap during late DOWN";
+    setup(V_QUICK,1,0); SEND(first); update_snap=1; gap(-1,-1,down,LEN(down));
+    SEND(up); tick(); CHECK(!launches);
+    SEND(fresh); tick(); CHECK(launches==1);
+    scenario="new DOWN after stable update";
+    setup(V_QUICK,1,0); SEND(first); update_snap=1; tick();
+    SEND(fresh); tick(); CHECK(launches==1 && launched==0);
+    scenario="focus loss before an interrupted selection is observed";
+    for(int in_update=0;in_update<=1;++in_update) {
+        setup(V_QUICK,1,0); SEND(first);
+        if(in_update) { lose_at_update=2; update_snap=1; tick(); }
+        else {
+            tick(); CHECK(selection(TRACKS)==1 && MEM32(TRACKS+96)==1);
+            lose_focus(); SEND(down); MEM32(TRACKS+96)=0; SEND(up);
+        }
+        tick(); CHECK(!launches && !selection(TRACKS));
+        SEND(fresh); tick(); CHECK(launches==1 && launched==0);
+    }
+}
+static void lifecycle(void)
+{
+    const sample pair[]={T(1),T(1)},one[]={T(1)},back[]={T(0)};
+    const sample across[]={S,D(.70f,.50f),U(.30f,.50f)};
+    scenario="focus lost after completed UP with no active pointer";
+    for(int phase=0;phase<3;++phase) for(int fresh=0;fresh<=1;++fresh) {
+        setup(V_QUICK,1,0); SEND(pair);
+        if(phase==2) lose_at_update=1;
+        tick(); CHECK(!launches && selection(TRACKS)==1);
+        if(phase==0) lose_focus();
+        if(phase==1) {
+            memset(GPTR(PADS),0,40); poll_exit(); lose_focus();
+            if(clone_id==0) tail0(); else if(clone_id==1) tail1(); else tail2();
+            CHECK(esp==STACK && !launches);
+        }
+        if(fresh) SEND(one);
+        settle(); CHECK(launches==fresh && selection(TRACKS)==1);
+    }
+    scenario="focus loss clears held tap";
+    setup(V_QUICK,1,0); packet(back,2,0); tick(); lose_focus();
+    send_sample(back[2]); settle(); CHECK(!launches);
+    SEND(back); tick(); CHECK(launches==1 && launched==0);
+    scenario="loss and resume during touch dispatch";
+    setup(V_QUICK,1,0); lose_at_pick=1; SEND(one); tick();
+    CHECK(!lose_at_pick && !launches && !selection(TRACKS));
+    tick(); CHECK(launches==1 && launched==0);
+    scenario="focus loss stops leaderboard debt and queued follow-up";
+    for(cut=0;cut<4;++cut) for(int queued=0;queued<=1;++queued) {
+        setup(V_LEADER,1,0); packet(across,LEN(across),cut);
+        if(queued) SEND(back);
+        tick(); CHECK(selection(TRACKS)==1 && MEM32(SCREEN+0x1D6C)==1);
+        lose_focus(); settle();
+        CHECK(selection(TRACKS)==1 && MEM32(SCREEN+0x1D6C)==1);
+        SEND(back); tick(); CHECK(selection(TRACKS)==0 && !MEM32(SCREEN+0x1D6C));
+    }
+}
+static void event_accept(void)
+{
+    const sample twice[]={T(2),T(2)},last[]={T(2)};
+    scenario="Event selection through real 44E940 and 8AB500";
+    for(cut=0;cut<32;++cut) for(int denied=0;denied<=1;++denied) {
+        setup(V_EVENT,1,0); MEM32(0x45008)=1; event_denied=denied;
+        packet(twice,LEN(twice),cut); settle();
+        CHECK(selection(TRACKS)==2 && detail==0x48100 && help==0x48200);
+        CHECK(event_reads==2 && event_record==0x48100 && event_writes==1-denied);
+        CHECK(MEM32(0x49000+16)==(denied?UINT32_MAX:1u));
+    }
+    setup(V_EVENT,1,0); SEND(last); tick();
+    CHECK(!event_reads && !event_writes && detail==0x48200 && help==0x48200);
+    MEM32(TRACKS+88)=2; MEM32(TRACKS+96)=0;
+    SEND(last); tick(); CHECK(event_reads==2 && event_writes==1 && MEM32(0x49000+16)==2);
+    setup(V_EVENT,1,2); MEM32(SCREEN+372)=2;
+    SEND(last); tick(); CHECK(event_reads==1 && !event_writes);
+    setup(V_EVENT,1,2); MEM32(0x45008)=1; packet(last,2,0);
+    tick(); MEM32(0x45008)=0; send_sample(last[2]); tick();
+    CHECK(!event_reads && !event_writes);
+    SEND(last); tick(); CHECK(event_reads==2 && event_writes==1 && MEM32(0x49000+16)==0);
+    setup(V_EVENT,1,0); SEND(twice); tick(); lose_focus(); settle();
+    CHECK(!event_reads && !event_writes);
+    SEND(last); tick(); CHECK(event_writes==1 && MEM32(0x49000+16)==2);
+}
+static void safe_back(void)
+{
+    const sample mode[]={R(0)};
+    scenario="local Back in game types 6 and 7";
+    for(int type=6;type<=7;++type) for(cut=0;cut<4;++cut) {
+        setup(V_QUICK,1,2);
+        MEM32(0xD62108)=type;
+        packet(mode,LEN(mode),cut); settle();
+        CHECK(!leaves && !launches && !MEM32(SCREEN+576) && MEM32(SCREEN+420)==2);
+    }
+}
+int main(void)
+{
+    for(exit_id=0;exit_id<2;++exit_id) for(clone_id=0;clone_id<3;++clone_id) {
+        group=0; schedules();
+        group=1; live_swipe(); controls();
+        group=2; overlap(); focus_overlap();
+        group=3; handoffs();
+        group=4; leaderboard();
+        group=5; stale_content();
+        group=6; transitions();
+        group=7; popup();
+#ifdef PRODUCER_INPUT
+        group=8; producer();
+#endif
+        group=9; pending_down();
+        group=10; lifecycle();
+        group=11; event_accept();
+        group=12; safe_back();
+    }
+    printf("cases=%d failed assertions=%d\n",cases,failures);
+    return first_failure | (failed_groups<<16);
+}

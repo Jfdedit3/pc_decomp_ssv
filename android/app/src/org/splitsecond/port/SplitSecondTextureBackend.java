@@ -48,6 +48,19 @@ public final class SplitSecondTextureBackend implements TextureBackend {
 
     private static String path(File file) { return file == null ? null : file.getAbsolutePath(); }
 
+    static File readCache(File game, File cache) {
+        return !new File(cache, "port_textures/textures.sstc").isFile()
+            && new File(game, "port_textures/textures.sstc").isFile() ? game : cache;
+    }
+
+    private static String cacheProblem(File game, File cache) {
+        try {
+            if (game == null || cache == null || cache.getCanonicalFile().toPath().startsWith(game.getCanonicalFile().toPath()))
+                return "Texture caches must be outside the game folder, in user data.";
+            return null;
+        } catch (java.io.IOException error) { return "Cannot resolve the texture cache folder: " + error.getMessage(); }
+    }
+
     @Override public boolean canEncode(int format) { return format == ASTC; }
     @Override public boolean selective() { return true; }
 
@@ -55,12 +68,14 @@ public final class SplitSecondTextureBackend implements TextureBackend {
 
     @Override public Scan scan(File game, File cache, File index, int archiveFd) {
         Scan scan = new Scan();
+        scan.failure = cacheProblem(game, cache);
+        if (scan.failure != null) return scan;
         if (!available()) {
             scan.failure = "libsstexconv.so";
             return scan;
         }
         synchronized (operation) {
-            long[] v = nativeScan(path(game), path(cache), path(index), archiveFd);
+            long[] v = nativeScan(path(game), path(readCache(game, cache)), path(index), archiveFd);
             if (v == null) {
                 scan.failure = nativeMessage();
                 return scan;
@@ -80,9 +95,14 @@ public final class SplitSecondTextureBackend implements TextureBackend {
         return scan;
     }
 
-    @Override public int convert(File game, int format, int threads) { return convert(game, game, format, threads, null, -1); }
+    @Override public int convert(File game, int format, int threads) {
+        message = "Choose a separate user-data cache for texture conversion."; return 1;
+    }
 
     @Override public int convert(File game, File cache, int format, int threads, File index, int archiveFd) {
+        message = cacheProblem(game, cache);
+        if (message != null) return 1;
+        if (!cache.isDirectory() && !cache.mkdirs()) { message = "Cannot create texture cache in user data."; return 1; }
         if (format != ASTC) {
             message = "Unknown texture format";
             return 1;
@@ -90,8 +110,17 @@ public final class SplitSecondTextureBackend implements TextureBackend {
         return run(() -> nativeConvert(path(game), path(cache), path(index), archiveFd, Math.max(1, threads)));
     }
 
-    @Override public int undo(File game) { return undo(game, game); }
-    @Override public int undo(File game, File cache) { return run(() -> nativeRemove(path(cache))); }
+    @Override public int undo(File game) {
+        message = "Choose the user-data texture cache to remove converted textures."; return 1;
+    }
+    @Override public int undo(File game, File cache) {
+        message = cacheProblem(game, cache);
+        return message != null ? 1 : run(() -> {
+            int result = nativeRemove(path(cache));
+            if (result != 0) return result;
+            return new File(game, "port_textures/textures.sstc").isFile() ? nativeRemove(path(game)) : 0;
+        });
+    }
 
     private interface Operation { int run(); }
 

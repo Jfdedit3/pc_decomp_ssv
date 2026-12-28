@@ -284,14 +284,15 @@ int ss_fmod_reverb_bypass(void *output, const void *input, uint32_t frames, uint
     return 1;
 }
 
-/* Guest functions with a native replacement. Two of them have a second, faster kernel for whole blocks, switched by
- * the address of the loop it replaces; without it the function uses its older kernel. */
+/* Guest functions with a native replacement. Whole-block loops can also be
+ * switched by their guest address, leaving the older kernel as the fallback. */
 static const uint32_t dsp_addresses[] = {
     0x10055C82u, 0x100573D7u, 0x1004F180u, 0x1006C4ACu, 0x10081C3Fu,
     0x10081F65u, 0x100865A4u, 0x10085997u, 0x1005B108u, 0x100824F8u, 0x10083E8Eu,
-    0x1006C86Au, 0x10055D87u, 0x100A09A0u, 0x1004DE9Cu, 0x1004DDE0u, 0x10062404u, 0x10062220u,
+    0x1006C86Au, 0x10055D87u, 0x100A09A0u, 0x1004DE9Cu, 0x1004DDE0u, 0x10062404u, 0x10062220u, 0x10050D7Au, 0x10051CD0u, 0x10055EE3u, 0x1005B46Fu, 0x100576D1u, 0x1006D0CBu,
 };
-enum { DSP_REVERB_BLOCK = 11, DSP_BIQUAD_BLOCK = 12, DSP_MEMSET = 13 };
+enum { DSP_REVERB_BLOCK = 11, DSP_BIQUAD_BLOCK = 12, DSP_MEMSET = 13,
+       DSP_MATRIX6 = 18, DSP_PCM16 = 19, DSP_BIQUAD6 = 20, DSP_EQ6 = 21, DSP_RECURSIVE6 = 22, DSP_REVERB6 = 23 };
 #define DSP_STATS_BIT (1u << 30)
 #define DSP_KNOWN_BIT (1u << 31)
 
@@ -302,6 +303,8 @@ static uint32_t dsp_read_switches(void)
     const char *stats = ss_fmod_env("SS_FMOD_DSP_STATS");
     const unsigned count = sizeof dsp_addresses / sizeof dsp_addresses[0];
     uint32_t mask = on && !strcmp(on, "1") ? (1u << count) - 1 : 0;
+    const char *kernels = ss_fmod_env("SS_NATIVE_KERNELS");
+    if (kernels && !strcmp(kernels, "0")) mask &= ~((1u << DSP_MATRIX6) | (1u << DSP_PCM16) | (1u << DSP_BIQUAD6) | (1u << DSP_EQ6) | (1u << DSP_RECURSIVE6) | (1u << DSP_REVERB6));
     /* Exact comma-separated guest addresses, without 0x. Unknowns ignored. */
     if (disabled) {
         while (*disabled) {
@@ -476,4 +479,5 @@ void ss_fmod_biquad_mono_sample(void *object, const void *input, void *output,
 
 #include "ss_fmod_mpeg.inc"
 #include "ss_fmod_reverb.inc"
+#include "ss_fmod_reverb6.inc"
 #include "ss_fmod_blocks.inc"

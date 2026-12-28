@@ -64,26 +64,44 @@ static void trace_file_open(const char *guest, const char *host, uint32_t handle
  * file that is not on disk passes packed_open, packed_stat or packed_list: a new shortcut has to do the same.
  * With a plain game folder game_zip stays NULL. */
 static zm_mount *game_zip;
-static int game_zip_fd = -1;
+typedef struct packed_part { zm_mount *zip; int fd; struct packed_part *next; } packed_part;
+static packed_part *packed_parts;
+
+static const zm_entry *packed_lookup(const char *path, packed_part **owner)
+{
+    size_t n = strlen(game_root);
+    if (strncmp(path, game_root, n) || path[n] != '/') return NULL;
+    for (packed_part *p = packed_parts; p; p = p->next) {
+        const zm_entry *e = zm_find(p->zip, path + n);
+        if (e) { if (owner) *owner = p; return e; }
+    }
+    return NULL;
+}
 
 static const zm_entry *packed_entry(const char *path)
 {
-    size_t n = strlen(game_root);
-    if (!game_zip || strncmp(path, game_root, n) || path[n] != '/') return NULL;
-    const zm_entry *e = zm_find(game_zip, path + n);
-    return e && !(e->flags & ZM_SIDECAR) ? e : NULL;   /* the sidecar's files are on disk */
+    return packed_lookup(path, NULL);
 }
 
 /* A descriptor that holds the file at *offset: opened anew where that is possible, so that the kernel reads ahead
  * for each file on its own. A mere copy shares its position with the others: read it with pread. */
 static int packed_open(const char *path, int64_t *offset, int64_t *size)
 {
-    const zm_entry *e = packed_entry(path);
+    packed_part *owner = NULL;
+    const zm_entry *e = packed_lookup(path, &owner);
     if (!e) return void_android_asset_open(path, offset, size);
+    if (e->flags & ZM_SIDECAR) {
+        char sidecar[2048];
+        if (zm_sidecar_path(owner->zip, e, sidecar, sizeof sidecar)) return -1;
+        int fd = open(sidecar, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return -1;
+        *offset = 0; *size = (int64_t)e->size;
+        return fd;
+    }
     char self[40];
-    snprintf(self, sizeof self, "/proc/self/fd/%d", game_zip_fd);
+    snprintf(self, sizeof self, "/proc/self/fd/%d", owner->fd);
     int fd = open(self, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) fd = fcntl(game_zip_fd, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) fd = fcntl(owner->fd, F_DUPFD_CLOEXEC, 0);
     if (fd < 0) return -1;
     *offset = (int64_t)e->offset;
     *size = (int64_t)e->size;
@@ -137,7 +155,6 @@ static int packed_child(const zm_entry *e, void *user)
     memcpy(name, rest, n);
     name[n] = 0;
     int folder = n < length;
-    if (!folder && (e->flags & ZM_SIDECAR)) return 0;
     if (folder && !strcasecmp(name, w->last)) return 0;
     if (folder) memcpy(w->last, name, n + 1);
     w->add(name, folder ? DT_DIR : DT_REG, w->opaque);
@@ -148,11 +165,14 @@ static int packed_child(const zm_entry *e, void *user)
 static int packed_list(const char *dir, void (*add)(const char *, unsigned char, void *), void *opaque)
 {
     size_t n = strlen(game_root);
-    if (game_zip && !strncmp(dir, game_root, n) && (!dir[n] || dir[n] == '/')) {
+    if (packed_parts && !strncmp(dir, game_root, n) && (!dir[n] || dir[n] == '/')) {
         const char *folder = dir + n;
         while (*folder == '/') ++folder;
         packed_walk w = {.skip = *folder ? strlen(folder) + 1 : 0, .add = add, .opaque = opaque};
-        zm_list(game_zip, folder, packed_child, &w);
+        for (packed_part *p = packed_parts; p; p = p->next) {
+            w.last[0] = 0;
+            zm_list(p->zip, folder, packed_child, &w);
+        }
         return w.count > 0;
     }
     return void_android_asset_list(dir, add, opaque);
@@ -474,13 +494,15 @@ static void add_mount(const char *win, const char *host_fmt, const char *base)
     mount_t *m = &mounts[mount_count++];
     m->win = win;
     snprintf(m->host, sizeof m->host, host_fmt, base);
-    mkdirs(m->host);
+    if (strcmp(host_fmt, "%s") || (strcmp(win, "C:\\Games\\SplitSecond") && strcmp(win, "C:\\Workshop"))) mkdirs(m->host);
 }
 
 int void_files_init(const char *game, const char *data)
 {
     snprintf(game_root, sizeof game_root, "%s", game);
     snprintf(data_root, sizeof data_root, "%s", data);
+    if (!overlay_root[0]) snprintf(overlay_root, sizeof overlay_root, "%s/overlay", data);
+    mkdirs(overlay_root);
     workshop_snapshot();
     /* Longest prefixes first. */
     add_mount("C:\\Users\\Player\\AppData\\Local\\Temp", "%s/Temp", data);
@@ -502,12 +524,28 @@ int void_files_init(const char *game, const char *data)
     add_mount("C:", "%s/drive_c", data);
     game_zip = zm_from_env("game");
     if (game_zip) {
-        game_zip_fd = atoi(getenv("PORT_MOUNT_FD_GAME"));
         void_log("[files] the game is played from its archive: %zu files, changed files in %s", zm_count(game_zip), game_root);
     } else if (getenv("PORT_MOUNT_GAME") && *getenv("PORT_MOUNT_GAME")) {
         void_log("[files] the archive of the game does not match its index %s", getenv("PORT_MOUNT_GAME"));
         return 0;
     }
+    /* All declared archive parts share the game's read namespace. */
+    char *ids = strdup(getenv("PORT_PART_IDS") ? getenv("PORT_PART_IDS") : "game,quarry");
+    if (!ids) return 0;
+    char *save = NULL;
+    for (char *id = strtok_r(ids, ",", &save); id; id = strtok_r(NULL, ",", &save)) {
+        zm_mount *zip = !strcasecmp(id, "game") ? game_zip : zm_from_env(id);
+        if (!zip) continue;
+        char key[96];
+        snprintf(key, sizeof key, "PORT_MOUNT_FD_%s", id);
+        for (char *c = key; *c; ++c) if (*c >= 'a' && *c <= 'z') *c -= 'a' - 'A';
+        const char *fd = getenv(key);
+        packed_part *p = calloc(1, sizeof *p);
+        if (!p) { free(ids); return 0; }
+        p->zip = zip; p->fd = fd ? atoi(fd) : -1;
+        p->next = packed_parts; packed_parts = p;
+    }
+    free(ids);
     struct stat st;
     if ((stat(game_root, &st) || !S_ISDIR(st.st_mode)) && !listing_get(game_root, 1)) {
         void_log("[void] game root %s is missing", game_root);
@@ -660,13 +698,14 @@ static char *to_host_ex(const char *windows_path, int flags, int *parent_exists,
         }
     }
     if (!best) return NULL;
-    if ((flags & RESOLVE_WRITE) && !strcmp(best->win, "C:\\Workshop")) return NULL;
+    if ((flags & RESOLVE_WRITE) && (!strcmp(best->win, "C:\\Workshop") ||
+        (!strcmp(best->host, game_root) && !overlay_root[0]))) return NULL;
     int cache_only = (flags & RESOLVE_CACHED_ONLY) != 0;
     if (cache_only && !cacheable(best->host)) return NULL;
     char *host = (char *)malloc(2048);
     const char *rest = norm + best_len;
     /* A regular file of the overlay replaces the installation's for reading. */
-    if ((flags & (RESOLVE_OVERLAY | RESOLVE_WRITE)) && overlay_root[0] && !strcmp(best->host, game_root) && *rest &&
+    if ((flags & (RESOLVE_OVERLAY | RESOLVE_WRITE)) && overlay_root[0] && !strcmp(best->host, game_root) &&
         !(texture_originals && !(flags & RESOLVE_WRITE) && converted_archive(rest))) {
         int overlay_parent = 0;
         unsigned char kind = DT_UNKNOWN;
@@ -694,7 +733,7 @@ static char *to_host_ex(const char *windows_path, int flags, int *parent_exists,
 
 static char *to_host(const char *windows_path, int *parent_exists, char *normalized_out)
 {
-    return to_host_ex(windows_path, 0, parent_exists, NULL, normalized_out);
+    return to_host_ex(windows_path, RESOLVE_OVERLAY, parent_exists, NULL, normalized_out);
 }
 
 char *void_path_to_host(const char *windows_path) { return to_host(windows_path, NULL, NULL); }
@@ -774,6 +813,8 @@ typedef struct {
     int std_stream;       /* 0 none, 1 stdin, 2 stdout, 3 stderr */
     int is_dir;
     char *host_path;
+    char *save_destination; /* a save is published only after the writer closes */
+    int save_failed;
     int delete_on_close;
     int64_t asset_base;   /* a file inside another one (APK, game archive) begins here; -1 for a file of its own */
     uint64_t asset_size;
@@ -783,6 +824,25 @@ typedef struct {
     unsigned keep_times;
     struct timespec kept_times[2]; /* SetFileTime(-1) suppresses this handle's updates */
 } file_t;
+
+static unsigned save_writers;
+unsigned void_files_save_writers(void) { return __atomic_load_n(&save_writers, __ATOMIC_ACQUIRE); }
+
+static int profile_save(const char *path)
+{
+    size_t n = path ? strlen(path) : 0;
+    return n > 4 && under(path, data_root) && !strcasecmp(path + n - 4, ".sav");
+}
+
+static void sync_parent(const char *path)
+{
+    char parent[2048]; snprintf(parent, sizeof parent, "%s", path);
+    char *slash = strrchr(parent, '/');
+    if (!slash) return;
+    *slash = 0;
+    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd >= 0) { fsync(fd); close(fd); }
+}
 
 static int file_restore_kept_times(file_t *f)
 {
@@ -821,6 +881,21 @@ static void listing_forget_parent(const char *path, int subtree);
 static void file_destroy(void_object *o)
 {
     file_t *f = (file_t *)o->data;
+    if (f->save_destination) {
+        int ok = !f->save_failed && !fsync(f->fd);
+        if (close(f->fd)) ok = 0;
+        f->fd = -1;
+        if (ok && !rename(f->host_path, f->save_destination)) {
+            sync_parent(f->save_destination);
+            listing_forget_parent(f->save_destination, 0);
+        } else {
+            void_log("[save] could not publish completed save; previous progress retained");
+            unlink(f->host_path);
+        }
+        free(f->save_destination);
+        __atomic_sub_fetch(&save_writers, 1, __ATOMIC_RELEASE);
+    }
+    if (f->fd >= 0 && !f->std_stream && (f->granted_access & 0x50000106u)) fsync(f->fd);
     if (f->fd >= 0 && !f->std_stream) { file_restore_kept_times(f); close(f->fd); }
     if (f->delete_on_close && f->host_path) unlink(f->host_path);
     /* A written file's size and times changed under its cached listing. */
@@ -875,31 +950,33 @@ void void_files_std_init(void)
 #define FILE_FLAG_DELETE_ON_CLOSE_ 0x04000000u
 #define FILE_FLAG_BACKUP_SEMANTICS_ 0x02000000u
 
-/* A file of the archive that is about to be changed: a copy goes to its place in game_root and is used from then on. */
-static void packed_unpack(const char *path)
+/* Seed a writable installation twin before OPEN_EXISTING/OPEN_ALWAYS. The
+ * source can be loose, APK-backed or archive-backed; it is only ever read. */
+static int copy_on_write(const char *guest, const char *destination)
 {
-    const zm_entry *e = packed_entry(path);
-    if (!e || !access(path, F_OK)) return;
-    char parent[2048], part[2100];
-    snprintf(parent, sizeof parent, "%s", path);
-    char *slash = strrchr(parent, '/');
-    if (slash) { *slash = 0; mkdirs(parent); }
-    snprintf(part, sizeof part, "%s.part", path);
-    int out = open(part, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0664);
-    uint8_t *buffer = out >= 0 ? malloc(1u << 20) : NULL;
-    uint64_t done = 0;
-    while (buffer && done < e->size) {
-        long long got = zm_pread(game_zip, e, buffer, 1u << 20, done);
-        if (got <= 0 || write(out, buffer, (size_t)got) != got) break;
-        done += (uint64_t)got;
-    }
-    int ok = buffer && done == e->size;
-    free(buffer);
-    if (out >= 0 && close(out)) ok = 0;
-    if (!ok || rename(part, path)) { unlink(part); ok = 0; }
-    listing_forget_parent(path, 0);
-    void_log("[files] %s: %s out of the archive to be changed, %llu bytes", path + strlen(game_root),
-        ok ? "copied" : "could not be copied", (unsigned long long)e->size);
+    if (!under(destination, overlay_root) || !access(destination, F_OK)) return 1;
+    char *source = to_host_ex(guest, RESOLVE_OVERLAY, NULL, NULL, NULL);
+    if (!source) return 0;
+    uint8_t *packed = NULL;
+    FILE *in = packed_fopen(source, &packed);
+    free(source);
+    if (!in) return errno == ENOENT;
+    prepare_write_parent(destination);
+    char temporary[2100]; snprintf(temporary, sizeof temporary, "%s.cow-XXXXXX", destination);
+    int fd = mkstemp(temporary);
+    FILE *out = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!out) { if (fd >= 0) { close(fd); unlink(temporary); } fclose(in); free(packed); return 0; }
+    uint8_t buffer[65536]; size_t n; int ok = 1;
+    while ((n = fread(buffer, 1, sizeof buffer, in)))
+        if (fwrite(buffer, 1, n, out) != n) { ok = 0; break; }
+    if (ferror(in)) ok = 0;
+    if (fflush(out) || fsync(fileno(out))) ok = 0;
+    if (fclose(out)) ok = 0;
+    fclose(in); free(packed);
+    if (ok && access(destination, F_OK) && rename(temporary, destination)) ok = 0;
+    unlink(temporary);
+    listing_forget_parent(destination, 0);
+    return ok;
 }
 
 /* Host side of CreateFile: runs with the guest machine released, so it only
@@ -913,7 +990,7 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
         *error = ERROR_FILE_NOT_FOUND_;
         return WIN_INVALID_HANDLE;
     }
-    int write = (access & (GENERIC_WRITE_ | FILE_WRITE_DATA_ | FILE_APPEND_DATA_ | 0x10000000u)) != 0;
+    int write = (access & (GENERIC_WRITE_ | FILE_WRITE_DATA_ | FILE_APPEND_DATA_ | 0x10000000u | 0x100u)) != 0;
     int read = (access & (GENERIC_READ_ | 0x0001u | 0x10000000u)) != 0 || !write;
     int oflags = O_CLOEXEC | (write ? (read ? O_RDWR : O_WRONLY) : O_RDONLY);
     switch (disposition) {
@@ -928,15 +1005,33 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
     }
     int parent_ok = 0, leaf = -1;
     int plain_read = !write && disposition == OPEN_EXISTING_;
-    int write_overlay = write && (oflags & (O_CREAT | O_TRUNC));
-    char *host = to_host_ex(path, plain_read || !write_overlay ? RESOLVE_OVERLAY : RESOLVE_WRITE, &parent_ok, &leaf, NULL);
+    int write_overlay = write || (oflags & (O_CREAT | O_TRUNC)) || (flags & FILE_FLAG_DELETE_ON_CLOSE_);
+    char *host = to_host_ex(path, write_overlay ? RESOLVE_WRITE : RESOLVE_OVERLAY, &parent_ok, &leaf, NULL);
     if (!host) { *error = ERROR_PATH_NOT_FOUND_; return WIN_INVALID_HANDLE; }
     if ((write || (oflags & (O_CREAT | O_TRUNC))) && workshop_under(host)) {
         free(host); *error = ERROR_ACCESS_DENIED_; return WIN_INVALID_HANDLE;
     }
     if (write || (oflags & (O_CREAT | O_TRUNC))) archive_changed(host);
     if (write_overlay) prepare_write_parent(host);
-    if (write && (!write_overlay || disposition == OPEN_ALWAYS_)) packed_unpack(host);
+    if (write_overlay && disposition != CREATE_ALWAYS_ && disposition != CREATE_NEW_) {
+        if (!copy_on_write(path, host)) { free(host); *error = ERROR_ACCESS_DENIED_; return WIN_INVALID_HANDLE; }
+        struct stat seeded;
+        leaf = !stat(host, &seeded);
+    }
+    if (write_overlay && disposition == CREATE_NEW_ && under(host, overlay_root) && !leaf) {
+        char *source = to_host_ex(path, RESOLVE_OVERLAY, NULL, NULL, NULL);
+        struct stat existing;
+        int present = source && (!stat(source, &existing) || !packed_stat(source, &existing));
+        free(source);
+        if (present) { free(host); *error = ERROR_FILE_EXISTS_; return WIN_INVALID_HANDLE; }
+    }
+    int virtual_existing = 0;
+    if (write_overlay && disposition == CREATE_ALWAYS_ && under(host, overlay_root) && !leaf) {
+        char *source = to_host_ex(path, RESOLVE_OVERLAY, NULL, NULL, NULL);
+        struct stat existing;
+        virtual_existing = source && (!stat(source, &existing) || !packed_stat(source, &existing));
+        free(source);
+    }
     /* A listed directory answers the loose-file probes without a lookup. */
     char parent[2048];
     snprintf(parent, sizeof parent, "%s", host);
@@ -952,8 +1047,21 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
     if ((oflags & O_CREAT) && !write) oflags = (oflags & ~O_ACCMODE) | O_RDWR;
     /* Open first: OPEN_ALWAYS/CREATE_ALWAYS still report an existing file. */
     int existed = 0, created = 0, fd = -1;
+    char *save_destination = NULL;
     int64_t asset_base = -1, asset_size = 0;
-    if (oflags & O_CREAT) {
+    if (write && disposition == CREATE_ALWAYS_ && profile_save(host)) {
+        char temporary[2048];
+        snprintf(temporary, sizeof temporary, "%s.pending-XXXXXX", host);
+        fd = mkstemp(temporary);
+        if (fd >= 0) {
+            struct stat previous;
+            existed = !stat(host, &previous);
+            save_destination = host;
+            host = strdup(temporary);
+            created = 1;
+            __atomic_add_fetch(&save_writers, 1, __ATOMIC_RELEASE);
+        }
+    } else if (oflags & O_CREAT) {
         if (!(oflags & O_EXCL)) {
             fd = open(host, oflags & ~(O_CREAT | O_TRUNC), 0664);
             if (fd >= 0) {
@@ -998,12 +1106,13 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
     f->asset_base = asset_base;
     f->asset_size = (uint64_t)asset_size;
     f->granted_access = access;
+    f->save_destination = save_destination;
     f->is_dir = is_dir;
     if (flags & FILE_FLAG_DELETE_ON_CLOSE_) f->delete_on_close = 1;
     trace_file_open(path, host, h);
     VLOG("[void] CreateFile(%s) -> %s handle %08X", path, host, h);
     free(host);
-    *error = (existed && (disposition == CREATE_ALWAYS_ || disposition == OPEN_ALWAYS_)) ? ERROR_ALREADY_EXISTS_ : 0;
+    *error = ((existed || virtual_existing) && (disposition == CREATE_ALWAYS_ || disposition == OPEN_ALWAYS_)) ? ERROR_ALREADY_EXISTS_ : 0;
     return h;
 }
 
@@ -1016,7 +1125,7 @@ static uint32_t create_file_guest(char *path)
     /* Cached loose-file misses do no I/O; do not hand the whole guest to another thread for each probe. */
     if (path && *path && strncasecmp(path, "\\\\.\\", 4) &&
         strcasecmp(path, "CONOUT$") && strcasecmp(path, "CONIN$") &&
-        disposition == OPEN_EXISTING_ && !(access & (GENERIC_WRITE_ | FILE_WRITE_DATA_ | FILE_APPEND_DATA_ | 0x10000000u))) {
+        disposition == OPEN_EXISTING_ && !(access & (GENERIC_WRITE_ | FILE_WRITE_DATA_ | FILE_APPEND_DATA_ | 0x10000000u | 0x100u)) && !(flags & FILE_FLAG_DELETE_ON_CLOSE_)) {
         int parent_ok = 0, leaf = 1;
         char *known = to_host_ex(path, RESOLVE_OVERLAY | RESOLVE_CACHED_ONLY, &parent_ok, &leaf, NULL);
         int missing = known && !leaf;
@@ -1135,6 +1244,7 @@ WINAPI_EXPORT(K32, WriteFile, 5)
     }
     int e = errno;
     if (file_restore_kept_times(f) && put >= 0) { put = -1; e = errno; }
+    if (put < 0 || (uint32_t)put != size) f->save_failed = 1;
     if (put < 0) { void_set_last_error(void_errno_to_win32(e)); return 0; }
     if (written_out) MEM32(written_out) = (uint32_t)put;
     return 1;
@@ -1193,7 +1303,14 @@ WINAPI_EXPORT(K32, GetFileType, 1)
     return f->std_stream ? 2u : 1u;    /* FILE_TYPE_CHAR / FILE_TYPE_DISK */
 }
 
-WINAPI_EXPORT(K32, FlushFileBuffers, 1) { return file_get(ARG(0)) ? 1u : 0u; }
+WINAPI_EXPORT(K32, FlushFileBuffers, 1)
+{
+    file_t *f = file_get(ARG(0));
+    if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
+    if (f->std_stream || !fsync(f->fd)) return 1;
+    f->save_failed = 1;
+    void_set_last_error(void_errno_to_win32(errno)); return 0;
+}
 
 WINAPI_EXPORT(K32, SetEndOfFile, 1)
 {
@@ -1623,7 +1740,8 @@ static uint32_t temp_file_name(const char *dir, const char *prefix, uint32_t uni
         if (!number) number = 1;
         snprintf(out, cap, "%s%s%.3s%X.tmp", dir, (dir[0] && dir[strlen(dir) - 1] == '\\') ? "" : "\\", prefix ? prefix : "", number);
         if (unique) return number;
-        char *host = to_host(out, NULL, NULL);
+        char *host = to_host_ex(out, RESOLVE_WRITE, NULL, NULL, NULL);
+        if (host) prepare_write_parent(host);
         int fd = host ? open(host, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0664) : -1;
         if (fd >= 0) listing_forget_parent(host, 0);
         free(host);

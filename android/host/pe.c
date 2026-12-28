@@ -275,6 +275,18 @@ static uint8_t *read_file(const char *path, size_t *size)
     return data;
 }
 
+/* Pages just claimed are zero. Avoid faulting in whole pages that
+ * tools/pack_images.py cleared when reducing the PE code sections. */
+static void copy_section(uint8_t *to, const uint8_t *from, uint32_t size)
+{
+    static const uint8_t zero[4096];
+    for (uint32_t at = 0, n; at < size; at += n) {
+        n = (uint32_t)(sizeof zero - ((uintptr_t)(to + at) & (sizeof zero - 1)));
+        if (n > size - at) n = size - at;
+        if (memcmp(from + at, zero, n)) memcpy(to + at, from + at, n);
+    }
+}
+
 static int map_image(void_module *m, const char *path, uint32_t expected_base)
 {
     size_t file_size = 0;
@@ -337,7 +349,7 @@ static int map_image(void_module *m, const char *path, uint32_t expected_base)
                 free(file);
                 return 0;
             }
-            memcpy(GPTR(image_base + va), file + raw, copy);
+            copy_section(GPTR(image_base + va), file + raw, copy);
         }
     }
     if (m->kind == MOD_LIFTED_EXE) {
@@ -582,6 +594,10 @@ int void_modules_init(const char *image_dir)
         memcpy(m->pristine, GPTR(m->base), m->size);
     }
     void_log("[void] %d modules ready, %d host import gaps", module_count, missing_count);
+#ifdef SS_IMAGE_AUDIT
+    extern void void_image_audit_start(uint32_t base);
+    for (int i = 0; i < module_count; ++i) if (modules[i].kind != MOD_PSEUDO) void_image_audit_start(modules[i].base);
+#endif
     /* VOID_DEBUG_IAT=<hex VA>: what an import slot was bound to. */
     const char *iat = getenv("VOID_DEBUG_IAT");
     if (iat && *iat) {

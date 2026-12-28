@@ -1,5 +1,6 @@
 # copied from crashday/tools/build_android.py on 2026-12-05, adapted for split_second_pc
 import argparse
+import contextlib
 
 # LF-a local-status probe macros. Production uses the x87 window, not these bodies.
 FPU_LOCAL = (b"#undef _st\n#undef _fp_top\n#define _st l_st\n#define _fp_top l_fp_top\n"
@@ -29,6 +30,7 @@ FPU_GLOBAL = (b"#undef _st\n#undef _fp_top\n#define _st g_st\n#define _fp_top g_
               b"#undef RECOMP_FP_OUT\n#undef RECOMP_FP_IN\n"
               b"#define RECOMP_FP_OUT() ((void)0)\n#define RECOMP_FP_IN() ((void)0)\n")
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+import functools
 import hashlib
 import json
 import os
@@ -36,9 +38,17 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
+import types
 import guest_address
+import menu_dispatch
+from generated_roster import FunctionSources, distinct_sources, inventory, owners
+from settings_accounting import SettingsPlan
 from third_party import prepared
 from host_build_support import BuildMemoryMonitor, write_link_stubs, check_undefined
+
+# The rewriting that runs: the files may be edited between this import and the reading of tools/*.py in lifted_inputs().
+RUNNING = b"".join(hashlib.sha256(Path(path).read_bytes()).digest() for path in (__file__, guest_address.__file__, menu_dispatch.__file__))
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get("ANDROID_SDK_ROOT", Path.home() / "AppData/Local/Android/Sdk"))
@@ -53,15 +63,15 @@ MOJO_SOURCES = [
     "profiles/mojoshader_profile_d3d.c", "profiles/mojoshader_profile_bytecode.c", "mojoshader_effects.c",
 ]
 HOST_SOURCES = [
-    "ss_native_lib.c", "ss_ui_touch.c", "ss_race.c", "ss_brake.c", "ss_camera.c", "ss_scene.c",
+    "ss_native_lib.c", "ss_ui_touch.c", "ss_pad_labels.c", "ss_pad_prompts.c", "ss_race.c", "ss_brake.c", "ss_camera.c", "ss_scene.c",
     "ss_native_inflate.c",
     "ss_native_cull.c", "ss_native_sort.c", "ss_native_lzss.c", "ss_native_sampler.c", "ss_native_mopp.c",
     "ss_native_solver.c", "ss_native_mesh.c", "ss_native_spline.c", "ss_native_input.c",
     "ss_havok_native.c",
-    "ss_fmod_native_dsp.c", "fps_unlock.c", "power_cheat.c",
+    "ss_fmod_native_dsp.c", "fps_unlock.c", "ss_boa.c", "streak_rebuild.c", "power_cheat.c", "port_cheats.c",
     "main.c", "core.c", "memory.c", "guest_mem.c", "threads.c", "pe.c", "pe_resources.c",
     "files.c", "strings.c", "kernel32.c", "system.c", "system_parameters.c", "user32.c",
-    "input.c", "dinput8.c", "com.c", "eh.c", "dsound.c", "waveout.c", "android_audio.c", "ss_audio_native.c", "ss_fmod_output.c", "ss_bink_audio.c", "network.c", "imm32.c",
+    "input.c", "dinput8.c", "com.c", "eh.c", "dsound.c", "waveout.c", "android_audio.c", "ss_audio_native.c", "ss_fmod_output.c", "ss_bink_audio.c", "network.c", "ss_online.c", "ss_relay.c", "ss_online_jni.c", "imm32.c",
     "setupapi.c", "argv.c", "compat.c", "crt_compat.c", "hooks.c", "ss_stubs.c", "rpc.c", "bstr.c", "perf.c", "unsupported.c",
     "d3d9_device.c", "d3d9_resource.c", "d3d9_gl.c", "d3d9_shader.c", "d3d9_thread.c", "d3d9_texel.c",
     "cdr_renderer.c", "cdr_renderer_failure.c", "cdr_vk_loader.c", "cdr_vk.c",
@@ -69,6 +79,31 @@ HOST_SOURCES = [
     "rawinput.c", "xinput.c", "display.c", "winstrings.c", "gdi.c", "android_main.c", "android_assets.c",
     "adpf.c",
 ]
+
+
+def included_files(rule, source):
+    """The files a clang -MD rule names, without the source itself and the NDK's own headers (the compiler is in the digest)."""
+    names = re.split(r"(?<!\\)\s+", rule.replace("\\\n", " ").split(": ", 1)[1].strip())
+    names = [name.replace("\\ ", " ") for name in names]
+    toolchain = CLANG.parents[1].as_posix().lower()
+    return sorted({name for name in names if name.replace("\\", "/").lower() != source.as_posix().lower()
+                   and not name.replace("\\", "/").lower().startswith(toolchain)})
+
+
+VULKAN_SOURCES = {"cdr_vk_loader.c", "cdr_vk.c"}
+
+
+def gles_shader_library(folder):
+    """cdr_shader_library_gles.inc: the shader library without the SPIR-V arrays, which only the Vulkan renderer reads."""
+    text = (ROOT / "android/host/cdr_shader_library.inc").read_text(encoding="utf-8")
+    text, arrays = re.subn(r"^static const uint32_t spv_\d+\[\] = \{[^;]*\};\n", "", text, flags=re.M)
+    text, rows = re.subn(r"(sizeof glsl_\d+,)spv_\d+,\d+,", r"\1NULL,0,", text)
+    if not arrays or arrays != rows or "spv_" in text:
+        raise SystemExit(f"cdr_shader_library.inc: {arrays} SPIR-V arrays, {rows} shaders; adapt gles_shader_library()")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "cdr_shader_library_gles.inc"
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
 
 
 # `rep movsd` / `rep movsw` / `rep movsb` lift to one guest element per loop
@@ -124,6 +159,18 @@ def skip_dead_debug_prints(text):
 # _mesh.c, _spline.c, _input.c).
 # The lifted body stays as <name>_lifted; userdata option native-kernels=0 (SS_NATIVE_KERNELS) selects it.
 NATIVE_KERNELS = {
+    0x00AB2D30: "ss_replay_camera",
+    0x0047F560: "ss_online_menu",
+    0x007BBF50: "ss_fps_replay", 0x004B5080: "ss_fps_controller",
+    0x007BBEC0: "ss_fps_replay_request",
+    0x004B0B60: "ss_fps_start",
+    0x0057DBD0: "ss_fps_timeline", 0x00581E00: "ss_fps_timeline",
+    0x00581F60: "ss_fps_timeline", 0x00582E80: "ss_fps_timeline",
+    0x00582220: "ss_fps_timeline",
+    0x00895060: "ss_boa_shadow_high_fit", 0x00898DD0: "ss_boa_shadow_medium_fit",
+    0x008982E0: "ss_boa_shadow_high_setup", 0x008999E0: "ss_boa_shadow_medium_setup",
+    0x00894CE0: "ss_boa_shadow_high_compare", 0x00898C10: "ss_boa_shadow_medium_compare",
+    0x0049B590: "ss_boa_motion_blur", 0x0049A8A0: "ss_boa_grade",
     0x0082BAF0: "ss_native_cull_dispatch", 0x006EA260: "ss_native_sort_pairs",
     0x006EA080: "ss_native_sort_records", 0x0060C6B0: "ss_native_sort_words",
     0x00516C00: "ss_native_sampler_bind", 0x00515DA0: "ss_native_constants",
@@ -255,7 +302,10 @@ X87_SPLIT_TUS = frozenset("functions_%s.c" % n for n in (
 X87_USE_RE = re.compile(rb"\bfp_(?:push|pop|xch|occupy)\b|\b_st\[")
 X87_STATE_RE = re.compile(rb"\b(?:lift32_env|lift32_fninit|lift32_fnclex|lift32_fist\w*|void_fpu_remainder|g_fpu_\w+|_fp_top|g_fp_top|fp_push_i64)\b"
                           rb"|: (?:fxam|fild qword|frndint|fincstp|fdecstp|ffree)\b")
-GAME_BODY_RE = re.compile(rb"^void sub_[0-9A-F]{8}\(void\) \{.*?^\}\r?\n", re.M | re.S)
+# Keep an exported wrapper and its static lifted body in the same x87 object.
+GAME_BODY_RE = re.compile(rb"^void sub_(?P<address>[0-9A-F]{8})\(void\) \{"
+                          rb"(?:[^{}]*\}\r?\nstatic void sub_(?P=address)_[A-Za-z0-9_]+\(void\) \{)?"
+                          rb".*?^\}\r?\n", re.M | re.S)
 
 
 def x87_reads_state(body):
@@ -285,6 +335,33 @@ def x87_part(text, lean):
     return rest + b"".join(m[0] for m in GAME_BODY_RE.finditer(text) if is_lean(m[0]))
 
 
+def verify_x87_part(parent, child, lean):
+    """Check actual bytes against a disjoint, exhaustive assignment of intact owner groups."""
+    groups = list(GAME_BODY_RE.finditer(parent))
+    addresses = [int(m['address'], 16) for m in groups]
+    if addresses != owners(parent) or len(addresses) != len(set(addresses)):
+        raise ValueError("Missing or duplicate x87 owner")
+    shared, selected = [], []
+    end = 0
+    for group in groups:
+        bodies = re.findall(rb'^static void sub_([0-9A-F]{8})_\w+\(void\) \{', group[0], re.M)
+        if bodies and bodies != [group['address']]:
+            raise ValueError("Mismatched x87 wrapper and static body")
+        gap = parent[end:group.start()]
+        shared.append(gap)
+        if not lean:
+            selected.append(gap)
+        if (bool(X87_USE_RE.search(group[0])) and not x87_reads_state(group[0])) == lean:
+            selected.append(group[0])
+        end = group.end()
+    shared.append(parent[end:])
+    if re.search(rb'^static void sub_\w+\(void\) \{', b''.join(shared), re.M):
+        raise ValueError("Detached static body in split x87 source")
+    expected = b''.join(shared + selected) if lean else b''.join(selected) + parent[end:]
+    if child != expected:
+        raise ValueError("Wrong x87 partition or damaged owner group")
+
+
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -306,25 +383,38 @@ def generated_sources(folder, excluded=()):
             continue
         directory = folder / spec["name"]
         report_path = directory / "report.json"
-        report = json.loads(report_path.read_text(encoding="utf-8"))
+        raw_report = report_path.read_bytes()
+        report = json.loads(raw_report)
         if report.get("status") != "GENERATED":
             raise ValueError(f"Static generation is incomplete: {name}")
         image = folder / "input" / spec["file"]
         if sha(image) != report.get("image_sha256") or report.get("original_sha256") != spec["sha256"]:
             raise ValueError(f"Generated input hash differs from its report: {name}")
         pinned[image] = sha(image)
-        pinned[report_path] = sha(report_path)
+        pinned[report_path] = hashlib.sha256(raw_report).hexdigest()
         continuations = directory / "setjmp_continuations.c"
         if continuations.is_file():
             sources.append(continuations)
             pinned[continuations] = sha(continuations)
+        if spec["name"] == "splitsecond":
+            if report.get("module") != name:
+                raise ValueError(f"Wrong generated module report: {name}")
+            from settings_pipeline import check_roster
+            units = inventory(directory, report)
+            check_roster(report, units)
+            sources.extend(units)
+            pinned.update({path: digest for path, (_, digest) in units.items()})
+            continue
         for relative in report["sources"]:
             source = (directory / relative).resolve()
             if source.parent != directory or source.suffix != ".c" or not source.is_file():
                 raise ValueError(f"Invalid generated source: {relative}")
             sources.append(source)
+    distinct_sources(sources)
     pinned[folder / "modules.inc"] = sha(folder / "modules.inc")
     pinned[folder / "dispatch.c"] = sha(folder / "dispatch.c")
+    from fmod_dsp_scalar import check_generated
+    check_generated(source for source in sources if source.parent.name == "fmodex")
     return sources, pinned
 
 
@@ -347,9 +437,25 @@ def stock_dispatch(source, excluded):
 
 def lacking_hooks(paths):
     import lift_splitsecond as lift
-    hooks = [h for name, _, h in lift.HOST_HOOKS if name == paths[0].parent.name and h is not lift.hook_ai_fps]
+    hooks = [h for name, _, h in lift.HOST_HOOKS if name == paths[0].parent.name and h not in (lift.hook_ai_fps, lift.hook_pad_labels)]
     texts = ((path, path.read_text(encoding="utf-8")) for path in paths)
     return [(f"{h.__module__}.{h.__name__}", path.name) for path, text in texts for h in hooks if h(0, text) != text]
+
+
+def lifted_inputs(base, lifted, args):
+    """Everything that decides what a lifted text is rewritten to: all lifted texts, the tools and their tables, the arguments, and
+    the game addresses that host sources name (call_facts.named). The headers and the flags of an object are compared on their own."""
+    import call_facts
+    call_facts.named.cache_clear()
+    spans = [range(int(m["base"], 0), int(m["base"], 0) + int(m["size_of_image"], 0)) for m in call_facts.modules()]
+    named = sorted(n for n in call_facts.named() if any(n in span for span in spans))
+    # The PE read tracer changes only the host object list and the flags
+    # of core.c and pe.c. Switching it cannot change the lifted texts.
+    options = {key: str(value) for key, value in sorted(vars(args).items()) if key not in {"jobs", "rebuild", "image_audit"}}
+    digest = hashlib.sha256(base + RUNNING + json.dumps([named, options]).encode())
+    for path in [*sorted(lifted), *sorted((ROOT / "tools").glob("*.py")), *sorted((ROOT / "config").glob("*.json"))]:
+        digest.update(path.relative_to(ROOT).as_posix().encode() + hashlib.sha256(path.read_bytes()).digest())
+    return digest.digest()
 
 
 def check_hooks(folder, jobs):
@@ -389,6 +495,10 @@ def main():
     fmod_opts.add_argument("--no-fmod-o3", action="store_false", dest="fmod_o3", help="A/B lifted FMOD at -O2")
     parser.set_defaults(fmod_o3=False)
     parser.add_argument("--diagnostics", action="store_true")
+    parser.add_argument("--image-audit", action="store_true",
+                        help="diagnosis: log PE code-section reads (package with --full-images, check with pack_images.py --audit)")
+    parser.add_argument("--vulkan", action="store_true",
+                        help="compile the Vulkan renderer in; the package is OpenGL ES only (owner, 2026-12-23) and leaves out its 40 MB of shaders")
     parser.add_argument("--rt-check", action="store_true")
     parser.add_argument("--shared", action="store_true")
     parser.add_argument("--with-d3dx-reference", action="store_true",
@@ -434,6 +544,8 @@ def main():
     if not CLANG.is_file():
         parser.error(f"NDK compiler not found: {CLANG}")
     generated = args.generated.resolve()
+    from library_receipt import source_digest, compiled_digest
+    receipt_sources = source_digest(ROOT, generated, host_only=args.host_only)
     excluded_names = ()
     if args.shared:
         excluded_names = SHADER_COMPILER_MODULES if args.with_d3dx_reference else STOCK_EXCLUDED_MODULES
@@ -497,45 +609,51 @@ def main():
         common += ["-march=armv8.2-a+fp16+dotprod+rcpc"]
     if args.parallel_guest_build:
         common += ["-DVOID_CPU_TLS=1", "-DSS_PARALLEL_GUEST_BUILD=1"]
+    if args.vulkan:
+        common += ["-DSS_VULKAN_RENDERER=1"]
+    else:
+        gles_shader_library(host_inc)
     if args.diagnostics:
         common += ["-DRECOMP_TRACE", "-DRECOMP_CALL_DIAG"]
-    headers = sorted((ROOT / "android").rglob("*.h"))
-    headers.append(ROOT / "android/host/call_flags_dead.inc")
     generated_headers = sorted(generated.rglob("*.h")) if generated.is_dir() else []
-    for extra in (generated / "modules.inc", generated / "fsr1_programs.inc", host_inc / "modules.inc", host_inc / "fsr1_programs.inc"):
-        if extra.is_file():
-            headers.append(extra)
     mojo = prepared("mojoshader")
-    if mojo.is_dir():
-        headers += sorted(mojo.rglob("*.h"))
     inputs = hashlib.sha256((str(CLANG) + compiler).encode())
-    for path in headers:
-        if not path.is_file():
-            continue
-        inputs.update(str(path).encode())
-        inputs.update(path.read_bytes())
     base_digest = inputs.digest()
     # One reserved guest allocation cannot overlap native VM state. Guest
     # accesses stay volatile, and host calls still publish/reload that state.
-    independent = []
-    native_math = omit_unused_call_flags = None
-    if args.native_math:
-        from game_optimizations import flag_independent_entries, omit_unused_call_flags as _omit
-        from native_math import native_math as _native_math
-        native_math, omit_unused_call_flags = _native_math, _omit
-        independent = flag_independent_entries(source.read_bytes() for source in lifted
-                                                if source.parent == generated / "splitsecond")
-    x87_texts, x87_receipt = {}, None
-    if not args.host_only and not (args.no_x87_locals or native_d3dx):
-        x87_texts, x87_receipt = x87_sources(generated, lifted)
-    if not args.host_only and any(source.parent == generated / "splitsecond" for source in lifted):
-        check_hooks(generated / "splitsecond", args.jobs)
-    call_facts = {}
-    if not args.host_only and not args.no_short_form:
-        import call_facts as facts
-        call_facts = facts.load(lifted, [*NATIVE_KERNELS, *(address for address, _ in NATIVE_BLOCKS)])
-    if x87_receipt:
-        print(f"x87 locals: {x87_receipt['sources']} sources, {x87_receipt['bodies']}", flush=True)
+
+    @functools.lru_cache(1)
+    def whole_program():
+        """Shared analysis, including fresh settings validation on warm game builds."""
+        independent = []
+        native_math = omit_unused_call_flags = None
+        if args.native_math:
+            from game_optimizations import flag_independent_entries, omit_unused_call_flags as _omit
+            from native_math import native_math as _native_math
+            native_math, omit_unused_call_flags = _native_math, _omit
+            independent = flag_independent_entries(source.read_bytes() for source in lifted
+                                                    if source.parent == generated / "splitsecond")
+        x87_texts, x87_receipt = {}, None
+        if not args.host_only and not (args.no_x87_locals or native_d3dx):
+            x87_texts, x87_receipt = x87_sources(generated, lifted)
+        if not args.host_only and any(source.parent == generated / "splitsecond" for source in lifted):
+            from fps_hooks import check_fps_sites
+            selected = FunctionSources(source for source in lifted if source.parent == generated / "splitsecond")
+            check_fps_sites(selected)
+            check_hooks(selected, args.jobs)
+            from online_hooks import check_online_sources
+            check_online_sources(source for source in lifted if source.parent == generated / "splitsecond")
+        call_facts = {}
+        if not args.host_only and not args.no_short_form:
+            import call_facts as facts
+            call_facts = facts.load(lifted, [*NATIVE_KERNELS, *(address for address, _ in NATIVE_BLOCKS)])
+        if x87_receipt:
+            print(f"x87 locals: {x87_receipt['sources']} sources, {x87_receipt['bodies']}", flush=True)
+        return types.SimpleNamespace(native_math=native_math, omit_unused_call_flags=omit_unused_call_flags, independent=independent,
+                                     x87_texts=x87_texts, x87_receipt=x87_receipt, call_facts=call_facts)
+
+    whole_program_lock = threading.Lock()
+    lifted_key = None if args.host_only else lifted_inputs(base_digest, lifted, args)
     tasks = [(source, generated_flags(common, source, generated, not args.no_separate_storage, game_flags, args.fmod_o3, args.cpu_tune))
              for source in lifted]
     x87_lean = not args.no_x87_lean   # the parallel-guest build keeps the window base in a local (recomp_types.h)
@@ -544,13 +662,17 @@ def main():
         tasks = [(source, flags + ["-DRECOMP_X87_LEAN_MIX"] + (["-DRECOMP_X87_LEAN"] if source.parent == generated / "splitsecond"
                   and source.name.startswith("functions_") and source.name not in X87_FULL_TUS else [])) for source, flags in tasks]
     x87_split = x87_lean and not args.no_x87_split
+    settings_plan = SettingsPlan(ROOT, generated, out.parent, lifted, pinned, X87_SPLIT_TUS if x87_split else ())
     if x87_split:
         tasks += [(source, flags + ["-DRECOMP_X87_LEAN"]) for source, flags in tasks
                   if source.parent == generated / "splitsecond" and source.name in X87_SPLIT_TUS]
     tasks = [(source, flags + ["-fno-fast-math", "-ffp-contract=off", "-fno-vectorize", "-fno-slp-vectorize"]
               if source.parent.name.lower() == "fmodex" and source.name == "functions_0026.c" else flags)
              for source, flags in tasks]
-    for name in HOST_SOURCES:
+    settings_plan.validate(tasks)
+    for name in HOST_SOURCES + (["image_audit.c"] if args.image_audit else []):
+        if not args.vulkan and name in VULKAN_SOURCES:
+            continue
         source = ROOT / "android/host" / name
         flags = common + ["-std=gnu11", "-Wall", "-Wno-unused-function", "-Wno-unused-variable"]
         if name == "ss_havok_native.c":
@@ -562,8 +684,12 @@ def main():
             flags.append("-DCRASHDAY_ANDROID_APP")
         if args.shared and name in {"main.c", "pe.c", "d3dx9.c", "d3d9_shader.c", "cdr_shaderlib.c"}:
             pass  # Split/Second SM3 library serves both backends; retain GLES mod fallback.
+        if not args.vulkan and name == "cdr_shaderlib.c":
+            flags.append("-DSS_GLES_SHADER_LIBRARY")
         if native_d3dx and name in {"pe.c", "d3dx9.c", "d3dx_math.c"}:
             flags.append("-DCRASHDAY_NATIVE_D3DX9")
+        if args.image_audit and name in {"pe.c", "core.c"}:
+            flags.append("-DSS_IMAGE_AUDIT=1")
         if name == "pe.c" and not args.host_only:
             # A prior host-only build may leave a synthetic modules.inc here.
             # Only the real generated module list belongs in a game build.
@@ -585,9 +711,29 @@ def main():
         tasks.append((write_link_stubs(out.parent), common + ["-std=gnu11"]))
 
     native_applied = set()
+    header_digests, quick_keys = {}, {}
+
+    def digest_now(path):
+        return sha(ROOT / path) if (ROOT / path).is_file() else None
+
+    def header_digest(path):
+        """An object is reused while every file it includes is the same, so a host header does not rebuild the lifted code."""
+        path = os.path.normcase(os.path.abspath(ROOT / path))
+        if path not in header_digests:
+            header_digests[path] = digest_now(path)
+        return header_digests[path]
+
+    # Read before the first compiler run: a header edited during the build must not be recorded as the one clang saw.
+    for folder in (ROOT / "android", host_inc, mojo, generated):
+        for path in folder.rglob("*"):
+            if path.suffix in {".h", ".inc"}:
+                header_digest(path)
 
     def compile_one(task):
         source, flags = task
+        observation = None
+        game = source.parent == generated / "splitsecond"
+        rewritten = source.is_relative_to(generated) and source != generated / "dispatch.c"
         relative = source.relative_to(ROOT)
         split = x87_split and source.parent == generated / "splitsecond" and source.name in X87_SPLIT_TUS
         lean_part = split and "-DRECOMP_X87_LEAN" in flags
@@ -596,39 +742,96 @@ def main():
         obj.parent.mkdir(parents=True, exist_ok=True)
         stamp = obj.with_suffix(".json")
         extra, stale_profile = b"", False
+        quick, native, matches, cached = None, set(), {}, {}
+        if not args.rebuild and stamp.exists() and obj.exists():
+            cached = json.loads(stamp.read_text(encoding="utf-8"))
+
+        def reusable():
+            # A source including only NDK headers has a valid empty map; an empty digest marks a header that was not settled.
+            return cached.get("object") == sha(obj) and isinstance(cached.get("headers"), dict) and \
+                all(value and header_digest(path) == value for path, value in cached["headers"].items())
+
+        if rewritten and lifted_key:
+            # Never grant settings credit from a stamp. Recompute even for exact object reuse.
+            if not game:
+                quick = hashlib.sha256(lifted_key + (relative.as_posix() + suffix + json.dumps(flags)).encode()).hexdigest()
+                if cached.get("quick") == quick and reusable():
+                    native_applied.update(tuple(key) if isinstance(key, list) else key for key in cached["native"])
+                    return obj, True, None
+            with whole_program_lock:
+                program = whole_program()
         text = source.read_bytes()
+        if game:
+            settings_plan.check_input(source, text)
         compile_source, compile_flags = source, flags
         if args.shared and source == generated / "dispatch.c":
             text = stock_dispatch(text, excluded)
             compile_source = out.parent / "patched" / relative
             compile_source.parent.mkdir(parents=True, exist_ok=True)
             compile_source.write_bytes(text)
-        if source.is_relative_to(generated) and source != generated / "dispatch.c":
+        if rewritten:
             original_text = text
+            if game:
+                import settings_pipeline
+                settings_pipeline.check_peers(source, original_text)
             if args.native_math and source.parent == generated / "splitsecond":
                 from game_presentation import presentation
                 text = presentation(text)
-                text = omit_unused_call_flags(native_math(text), independent)
-            text = x87_texts.get(source, text)
+                text = program.omit_unused_call_flags(program.native_math(text), program.independent)
+            text = program.x87_texts.get(source, text)
             transformed = text if args.no_fast_rep_movs else fast_rep_movs(text)
             if source.parent == generated / "splitsecond" and not args.keep_dead_debug_prints:
                 transformed = skip_dead_debug_prints(transformed)
             if source.parent == generated / "binkw32":
                 transformed = atomic_lock_ops(transformed)
-            if call_facts:
-                transformed = guest_address.fold(transformed, call_facts[source.parent.name])
             if source.parent == generated / "splitsecond":
-                lifted_only, transformed = transformed, native_kernels(transformed, native_applied)
-                stale_profile = transformed != lifted_only
+                from lift_splitsecond import hook_pad_labels
+                before_pad_labels = transformed
+                transformed = hook_pad_labels(0, transformed.decode("utf-8")).encode("utf-8")
+                stale_profile |= (transformed != before_pad_labels or b"ss_pad_dictionary(" in transformed)
+            if game:
+                if source.name == "functions_0019.c":
+                    transformed = menu_dispatch.instrument_menu_dispatch(transformed)
+                    stale_profile = True
+                transformed, projection = settings_pipeline.prepare(
+                    source, original_text, transformed, program.call_facts)
+            elif program.call_facts:
+                transformed = guest_address.fold(transformed, program.call_facts[source.parent.name])
+            if source.parent == generated / "splitsecond":
+                from port_settings_hooks import settings_hooks
+                from fps_hooks import fps_hooks
+                from online_hooks import online_hooks
+                before_settings = transformed
+                projected = projection.output if projection else before_settings
+                transformed = settings_hooks(projected, matches=matches, defer_qa=True)
+                settings_pipeline.verify(source, projection, transformed, matches)
+                after_settings = transformed
+                transformed = online_hooks(transformed, source.name)
+                transformed = fps_hooks(transformed)
+                stale_profile |= (transformed != before_settings or b"ss_port_qa_value(" in transformed
+                                  or b"ss_port_progress_begin();" in transformed or b"ss_online_" in transformed)
+                lifted_only, transformed = transformed, native_kernels(transformed, native)
+                native_applied.update(native)
+                stale_profile |= transformed != lifted_only
+                parent = transformed
+                settings_pipeline.verify(source, projection, parent, matches, final=True)
             if split:
                 transformed = x87_part(transformed, lean_part)
+                verify_x87_part(parent, transformed, lean_part)
+                settings_pipeline.verify_child(source, projection, transformed, lean_part)
             if transformed != original_text:
                 text = transformed
                 compile_source = out.parent / "patched" / source.relative_to(generated).with_name(source.stem + suffix + ".c")
                 compile_source.parent.mkdir(parents=True, exist_ok=True)
+                if game and (compile_source.exists() or compile_source.is_symlink()):
+                    distinct_sources([compile_source])
+                compile_flags = flags + ["-I" + str(source.parent)]
+            if game:
+                observation = settings_plan.observe(source, lean_part, original_text, before_settings,
+                                                     after_settings, parent, matches, compile_source, text)
+            if compile_source != source:
                 if not compile_source.is_file() or compile_source.read_bytes() != text:
                     compile_source.write_bytes(text)
-                compile_flags = flags + ["-I" + str(source.parent)]
         if source == generated / "dispatch.c":
             extra = b"".join(path.read_bytes() for path in generated_headers)
         elif source.parent.parent == generated and (source.parent / "functions.h").is_file():
@@ -643,38 +846,61 @@ def main():
                     path = host_inc / include
                 if not path.is_file():
                     path = generated / include
+                if not path.is_file():
+                    continue   # the other branch of an #ifdef (cdr_shaderlib.c); clang stops if it needs the file
                 extra += include.encode() + path.read_bytes()
                 if include == "d3d9_progpack.inc":
                     extra += (source.parent / "program_pack.bin").read_bytes()   # .incbin
         # ss_port_intro_skip (0007), the menu touch and boot list hooks (0041, 0006) and
         # the native kernels in five more units are inserted in lifted functions. The
         # counters of the changed functions no longer match; the rest of these units
-        # and all others stay on PGO.
+        # and all others stay on PGO. Read-side settings hooks and their scoped
+        # progress builders likewise retain profile data only where it matches.
         if args.pgo_allow_stale or stale_profile or (source.parent.name == "splitsecond" and
                 source.name in {"functions_0006.c", "functions_0007.c", "functions_0041.c"}):
             compile_flags = ["-Wno-profile-instr-out-of-date" if f == "-Werror=profile-instr-out-of-date" else f for f in compile_flags]
-        digest = hashlib.sha256(base_digest + text + json.dumps(compile_flags).encode() + extra).hexdigest()
-        if not args.rebuild and stamp.exists() and obj.exists():
-            cached = json.loads(stamp.read_text(encoding="utf-8"))
-            if cached.get("input") == digest and cached.get("object") == sha(obj):
-                return obj, True
-        result = subprocess.run([str(CLANG), *compile_flags, "-c", str(compile_source), "-o", str(obj)],
+        identity = json.dumps([relative.as_posix(), suffix]).encode() if game else b""
+        digest = hashlib.sha256(base_digest + identity + text + json.dumps(compile_flags).encode() + extra).hexdigest()
+        if quick:
+            quick_keys[stamp] = quick
+        entry = {"input": digest, "quick": None, "native": sorted(native, key=str)}
+        if cached.get("input") == digest and reusable():
+            cached.pop("matches", None)
+            stamp.write_text(json.dumps({**cached, **entry}), encoding="utf-8")
+            return obj, True, observation
+        depends = obj.with_suffix(".d")
+        result = subprocess.run([str(CLANG), *compile_flags, "-MD", "-MF", str(depends), "-c", str(compile_source), "-o", str(obj)],
                                 cwd=ROOT, text=True, capture_output=True)
         if result.returncode:
             raise RuntimeError(f"compile failed: {relative}\n{result.stdout}{result.stderr}"[-12000:])
         if result.stderr:
             print(result.stderr.rstrip(), flush=True)
-        stamp.write_text(json.dumps({"input": digest, "object": sha(obj)}), encoding="utf-8")
-        return obj, False
+        used = {path: header_digest(path) for path in included_files(depends.read_text(encoding="utf-8"), compile_source)}
+        if any(digest_now(path) != value for path, value in used.items()):
+            used = None   # edited since the build began, nobody knows which text clang read: the next build compiles this again
+        stamp.write_text(json.dumps({**entry, "object": sha(obj), "headers": used}), encoding="utf-8")
+        return obj, False, observation
+
+    def keep_quick_keys():
+        """Last, also after a failed build: a key stands for tools, tables and texts that were the same from start to end."""
+        if quick_keys and lifted_inputs(base_digest, lifted, args) != lifted_key:
+            print("tools, config or lifted texts changed during the build: the next one checks every lifted text again", flush=True)
+            return
+        for stamp, quick in quick_keys.items():
+            if stamp.is_file():
+                stamp.write_text(json.dumps({**json.loads(stamp.read_text(encoding="utf-8")), "quick": quick}), encoding="utf-8")
 
     monitor = BuildMemoryMonitor()
     monitor.start()
     objects, cached = [], 0
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = [pool.submit(compile_one, task) for task in tasks]
+    with contextlib.ExitStack() as last, ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        last.callback(keep_quick_keys)
+        futures = {pool.submit(compile_one, task): task for task in tasks}
         for index, future in enumerate(as_completed(futures), 1):
+            task = futures[future]
             try:
-                obj, reused = future.result()
+                obj, reused, observation = future.result()
+                settings_plan.accept(task, obj, observation)
             except BaseException:
                 for pending in futures:
                     pending.cancel()
@@ -689,6 +915,10 @@ def main():
         return
     if not args.host_only:
         check_native_applied(native_applied)
+        from port_settings_hooks import check_matches
+        check_matches(settings_plan.counts())
+        if lifted_inputs(base_digest, lifted, args) != lifted_key:
+            raise ValueError("Lifted inputs, settings tools or config changed; rerun the build")
     if any(sha(path) != digest for path, digest in pinned.items()):
         raise ValueError("Generated module input or gameplay profile changed during compilation")
     response = out.parent / "link.rsp"
@@ -697,35 +927,46 @@ def main():
         str(CLANG), "--target=aarch64-linux-android26",
         "-Wl,-z,max-page-size=16384",
         "-Wl,--error-limit=0", "-Wl,-z,defs", "-Wl,--build-id=sha1", *size_link_flags,
+        "-Wl,--pack-dyn-relocs=android",   # 160,000 pointers of the dispatch tables: 3 MB of records become 0.2 MB (Android 6 and later)
         # Second name for void_cpu_global.c_st_win; the offset is checked by a _Static_assert in recomp_types.h.
         *(["-Wl,--defsym=void_x87_win=void_cpu_global+464"] if x87_lean and not args.parallel_guest_build else []),
         *(["-fprofile-instr-generate"] if args.pgo_generate else []),
         *(["-shared"] if args.shared else []), "@" + str(response),
-        "-o", str(out), "-lm", "-ldl", "-llog", "-landroid", "-lEGL", "-lGLESv3", "-lvulkan", "-laaudio", "-lOpenSLES", "-lz",
+        "-o", str(out), "-lm", "-ldl", "-llog", "-landroid", "-lEGL", "-lGLESv3", *(["-lvulkan"] if args.vulkan else []), "-laaudio", "-lOpenSLES", "-lz",
     ], cwd=ROOT, check=True)
     peak_ram = monitor.stop()
     undefined = check_undefined(CLANG, out) if args.link_test else None
+    receipt_path = out.with_suffix(".json")
+    if whole_program.cache_info().currsize or not receipt_path.is_file():
+        program = whole_program()
+        facts = {"flag_independent_entries": len(program.independent), "x87_locals": program.x87_receipt,
+                 "short_form": {name: {key: len(value) for key, value in found.items()} for name, found in program.call_facts.items()}}
+    else:   # nothing lifted was rebuilt: the facts of the last build are the ones of this one
+        last = json.loads(receipt_path.read_text(encoding="utf-8"))
+        facts = {key: last.get(key) for key in ("flag_independent_entries", "x87_locals", "short_form")}
     receipt = {
+        "image_audit": bool(args.image_audit), "source_sha256": receipt_sources,
+        "compiled_sha256": compiled_digest(out.parent / "patched"),
         "peak_ram_bytes": peak_ram, "so_size_bytes": out.stat().st_size,
         "link_test": args.link_test, "undefined_symbols": undefined,
         "output": str(out), "sha256": sha(out), "compiler": compiler,
         "target": "aarch64-linux-android26", "cflags": common, "sources": len(tasks),
-        "cached": cached, "generated": str(generated), "shared": args.shared, "stock_shaders": True, "shader_library": "Split/Second SM3 (1285)",
+        "cached": cached, "generated": str(generated), "shared": args.shared, "vulkan": args.vulkan, "stock_shaders": True, "shader_library": "Split/Second SM3 (1285)",
         "d3dx_reference": not native_d3dx,
         "size_opt": size_opt, "size_opt_link_flags": size_link_flags,
         "fast_rep_movs": not args.no_fast_rep_movs,
         "separate_storage": not args.no_separate_storage,
         "generated_storage": "guest-object" if not args.no_separate_storage else "unrestricted",
-        "game_cflags": game_flags, "game_native_math": bool(args.native_math), "flag_independent_entries": len(independent),
-        "short_form": {name: {key: len(value) for key, value in facts.items()} for name, facts in call_facts.items()},
-        "x87_locals": x87_receipt, "x87_lean": x87_lean, "x87_split": x87_split,
+        "game_cflags": game_flags, "game_native_math": bool(args.native_math), **facts, "x87_lean": x87_lean, "x87_split": x87_split,
         "profile_sha256": pinned[profile] if profile is not None else None,
         "cpu_tune": args.cpu_tune, "march": args.march, "pgo_generate": bool(args.pgo_generate), "fmod_o3": bool(args.fmod_o3),
         "whole_game": "NOT YET VERIFIED",
     }
     if args.parallel_guest_build:
         receipt["parallel_guest_build"] = True
-    out.with_suffix(".json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    if source_digest(ROOT, generated, host_only=args.host_only) != receipt_sources:
+        raise ValueError("Lifted/host sources changed during the library build; rebuild before packaging.")
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(receipt, indent=2))
 
 

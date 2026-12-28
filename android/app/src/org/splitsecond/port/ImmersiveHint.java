@@ -85,6 +85,8 @@ final class ImmersiveHint {
         write(canvas, activity.tr("BRAKE", "ТОРМОЗ"), middle, h * .48f, big * 1.35f, room, 0xFFFFFF);
         write(canvas, zones.edges ? activity.tr("hold the middle of the screen", "удерживайте центр экрана") :
             activity.tr("touch anywhere", "касание в любом месте"), middle, h * .48f + small * 1.5f, small, room, 0xFFFFFF);
+        if (activity.drivingControls.driftOnTap()) write(canvas,
+            activity.tr("Tap while steering: drift", "В повороте: касание для дрифта"), middle, h * .48f + small * 3, small, room, 0xFFFFFF);
         write(canvas, activity.tr("The gas is always on", "Газ нажат всегда"), middle, h * .11f, small, room, 0xFFFFFF);
         write(canvas, activity.tr("POWER PLAY", "ВЫБРОС СИЛЫ"), middle, h * .86f, small * 1.1f, room, 0x42EFEB);
         write(canvas, activity.tr("tap an icon (rival, route) or the bar under your car", "коснитесь значка (соперник, трасса) или полосы под машиной"),

@@ -447,6 +447,12 @@ int d3d_shader_bind(d3d_device *dev, d3d_shader *vs, d3d_shader *ps, uint32_t *a
     int *attribute_usage, int *attribute_index, int *attribute_count, int *needs_bgra);
 uint32_t d3d_shader_bytecode_size(uint32_t va);
 void d3d_shader_reset(void);
+void d3d_shader_retry_scene(void);
+unsigned d3d_shader_retry_generation(void);
+void d3d_shader_memory_freed(void);
+void d3d_shader_failed_draw(uint32_t primitive, unsigned indexed, unsigned vertices);
+uint64_t d3d_shader_memory_epoch(void);
+unsigned d3d_shader_context_epoch(void);
 
 /* d3d9_texel.c: logical RGBA texels */
 float d3d_half_to_float(uint16_t h);

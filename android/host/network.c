@@ -13,6 +13,7 @@
  * machine's own name resolving to its LAN addresses. Calls that wait release
  * the guest machine. */
 #include "host.h"
+#include "ss_online.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -81,6 +82,10 @@ static struct {
     uint16_t port;                          /* bound to, network order */
 } sockets[NET_SOCKETS];
 static pthread_mutex_t net_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Includes discovery, before bind or the first reply. No net_lock on the UI thread. */
+static _Atomic unsigned open_sockets;
+extern void void_android_lan_changed(void) __attribute__((weak));
+int void_net_lan_open(void) { return atomic_load_explicit(&open_sockets, memory_order_relaxed) != 0; }
 static int net_started;
 
 static uint32_t fail(uint32_t error) { void_set_last_error(error); return UINT32_MAX; }
@@ -148,6 +153,7 @@ static uint32_t socket_new(int fd, int type)
     for (int i = 0; i < NET_SOCKETS; ++i) {
         if (sockets[i].used) continue;
         sockets[i].used = 1;
+        atomic_fetch_add_explicit(&open_sockets, 1, memory_order_relaxed);
         sockets[i].fd = fd;
         sockets[i].type = type;
         sockets[i].nonblocking = 0;
@@ -161,6 +167,9 @@ static uint32_t socket_new(int fd, int type)
         sockets[i].swept_ms = 0;
         sockets[i].port = 0;
         pthread_mutex_unlock(&net_lock);
+        /* Finish lock acquisition before the caller can send discovery.
+         * Never enter Java with the socket table locked. */
+        if (void_android_lan_changed) void_android_lan_changed();
         return NET_HANDLE_BASE + 4u * (uint32_t)i;
     }
     pthread_mutex_unlock(&net_lock);
@@ -287,6 +296,7 @@ static int local_addresses(uint32_t *out, int max)
  * then one made from its LAN address. */
 static void host_name(char *out, size_t size)
 {
+    if (ss_online_enabled()) { snprintf(out, size, "Racer"); return; }
     char name[256] = "";
     if (gethostname(name, sizeof name) || !name[0] || !strcasecmp(name, "localhost")) {
         uint32_t address = 0;
@@ -330,17 +340,23 @@ static uint32_t resolve(const char *name)
     int count = 0;
     struct in_addr literal;
     if (!name[0] || !strcasecmp(name, own)) {
-        count = local_addresses(addresses, 16);
+        uint32_t vip = 0;
+        if (ss_online_enabled()) {
+            void_blocking_begin(); vip = ss_online_virtual(); void_blocking_end();
+        }
+        if (vip) { addresses[0] = vip; count = 1; }
+        else if (!ss_online_private_route()) count = local_addresses(addresses, 16);
     } else if (!strcasecmp(name, "localhost")) {
         addresses[0] = htonl(INADDR_LOOPBACK);
         count = 1;
     } else if (inet_aton(name, &literal)) {
         addresses[0] = literal.s_addr;
         count = 1;
+    } else if (ss_online_resolve(name, &addresses[0])) {
+        count = addresses[0] ? 1 : 0;
     } else if (strchr(name, '.')) {
-        /* The online service (splitsecpclive.quazal.net) and Disney's file drop are gone. The answer is the one the
-         * DNS gives, without its wait on the game's main thread, and no query leaves the local network. */
-        void_log("[network] gethostbyname(%s): no online service, refused", name);
+        /* Only the opt-in Quazal override above may resolve a remote service. */
+        void_log("[network] name lookup refused");
     } else {
         struct addrinfo hints, *found = NULL;
         memset(&hints, 0, sizeof hints);
@@ -351,7 +367,7 @@ static uint32_t resolve(const char *name)
         for (struct addrinfo *a = found; a && count < 16; a = a->ai_next)
             if (a->ai_family == AF_INET) addresses[count++] = ((struct sockaddr_in *)a->ai_addr)->sin_addr.s_addr;
         if (found) freeaddrinfo(found);
-        if (result) VLOG("[network] gethostbyname(%s): %s", name, gai_strerror(result));
+        if (result) VLOG("[network] name lookup failed");
     }
     if (!count) { void_set_last_error(WSA_HOST_NOT_FOUND); return 0; }
     return make_hostent(name[0] ? name : own, addresses, count);
@@ -707,7 +723,7 @@ static uint32_t do_startup(uint32_t version, uint32_t data)
         if (n) inet_ntop(AF_INET, &addresses[0], text, sizeof text);
         char name[64];
         host_name(name, sizeof name);
-        void_log("[network] WinSock up: %s, %d address(es), first %s", name, n, text);
+        void_log("[network] WinSock up: %s, %d address(es), first %s", name, n, ss_online_enabled() ? "<masked>" : text);
     }
     void_set_last_error(0);
     return 0;
@@ -733,11 +749,26 @@ static uint32_t do_close(uint32_t s)
     int slot = slot_of(s), fd = slot >= 0 ? sockets[slot].fd : -1;
     if (slot >= 0) {
         sockets[slot].used = 0;
+        atomic_fetch_sub_explicit(&open_sockets, 1, memory_order_relaxed);
         sockets[slot].event = sockets[slot].event_mask = sockets[slot].event_armed = sockets[slot].event_pending = 0;
     }
     pthread_mutex_unlock(&net_lock);
     if (fd < 0) return fail(WSA_ENOTSOCK);
+    if (ss_online_enabled()) {
+        struct sockaddr_in bound; socklen_t len = sizeof bound;
+        if (!getsockname(fd, (struct sockaddr *)&bound, &len) && bound.sin_port) {
+            int shared = 0;
+            pthread_mutex_lock(&net_lock);
+            for (int i = 0; i < NET_SOCKETS; ++i) if (sockets[i].used && sockets[i].type == 2) {
+                struct sockaddr_in other; socklen_t size = sizeof other;
+                if (!getsockname(sockets[i].fd, (struct sockaddr *)&other, &size) && other.sin_port == bound.sin_port) shared = 1;
+            }
+            pthread_mutex_unlock(&net_lock);
+            if (!shared) ss_online_forget_port(bound.sin_port);
+        }
+    }
     close(fd);
+    if (!void_net_lan_open() && void_android_lan_changed) void_android_lan_changed();
     void_set_last_error(0);
     return 0;
 }
@@ -753,7 +784,7 @@ static uint32_t do_bind(uint32_t s, uint32_t name, uint32_t length)
         return fail_errno();
     }
     if (slot >= 0) sockets[slot].port = in.sin_port;
-    void_log("[network] bind %X to %s:%u", s, inet_ntoa(in.sin_addr), ntohs(in.sin_port));
+    void_log("[network] bind %X to %s:%u", s, ss_online_enabled() ? "<masked>" : inet_ntoa(in.sin_addr), ntohs(in.sin_port));
     void_set_last_error(0);
     return 0;
 }
@@ -770,7 +801,7 @@ static uint32_t do_connect(uint32_t s, uint32_t name, uint32_t length)
     do result = connect(fd, (struct sockaddr *)&in, sizeof in);
     while (result && errno == EINTR && blocking);
     if (blocking) void_blocking_end();
-    VLOG("[network] connect %X to %s:%u = %d (%d)", s, inet_ntoa(in.sin_addr), ntohs(in.sin_port), result, result ? errno : 0);
+    VLOG("[network] connect %X to %s:%u = %d (%d)", s, ss_online_enabled() ? "<masked>" : inet_ntoa(in.sin_addr), ntohs(in.sin_port), result, result ? errno : 0);
     if (result) {
         if (errno == EINPROGRESS && slot >= 0) sockets[slot].connecting = 1;
         return fail_errno();
@@ -816,6 +847,13 @@ static uint32_t do_accept(uint32_t s, uint32_t name, uint32_t length)
     return handle;
 }
 
+/* Every UDP send path checks the final destination, including discovery echoes. */
+static ssize_t online_sendto(int fd, const void *data, size_t size, int flags, const struct sockaddr_in *to)
+{
+    if (!ss_online_allow_send(to->sin_addr.s_addr, to->sin_port)) { errno = EHOSTUNREACH; return -1; }
+    return sendto(fd, data, size, flags, (const struct sockaddr *)to, sizeof *to);
+}
+
 /* The limited broadcast leaves by the default route, which a VPN (or a phone
  * whose Wi-Fi is not its default network) turns away from the LAN: send it as
  * the directed broadcast of every LAN interface instead. */
@@ -829,12 +867,12 @@ static ssize_t send_broadcast(int fd, const void *data, size_t size, int flags, 
         if ((list[i].flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) || !(list[i].flags & IFF_BROADCAST)) continue;
         struct sockaddr_in each = *to;
         each.sin_addr.s_addr = list[i].broadcast;
-        ssize_t r = sendto(fd, data, size, flags, (struct sockaddr *)&each, sizeof each);
+        ssize_t r = online_sendto(fd, data, size, flags, &each);
         if (r >= 0) { result = r; sent_any = 1; }
         else error = errno;
     }
     if (!sent_any) {
-        result = sendto(fd, data, size, flags, (struct sockaddr *)to, sizeof *to);
+        result = online_sendto(fd, data, size, flags, to);
         if (result < 0) error = errno;
     }
     if (result < 0) errno = error;
@@ -863,7 +901,7 @@ int void_net_session_active(void)
 
 static void note_peer(int slot, const struct sockaddr_in *from)
 {
-    if (slot < 0 || sockets[slot].type != 2) return;
+    if (slot < 0 || sockets[slot].type != 2 || ss_online_is_server(from->sin_addr.s_addr)) return;
     net_interface list[16];
     int n = interfaces_recent(list, 16);
     for (int i = 0; i < n; ++i)
@@ -906,8 +944,8 @@ static void echo_broadcast(int slot, int fd, const void *data, size_t size, int 
     pthread_mutex_unlock(&net_lock);
     for (int i = 0; i < count; ++i) {
         struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = recent[i].port, .sin_addr.s_addr = recent[i].address};
-        if (sendto(fd, data, size, flags, (struct sockaddr *)&to, sizeof to) < 0)
-            VLOG("[network] broadcast echo to %s:%u failed: %s", inet_ntoa(to.sin_addr), ntohs(to.sin_port), strerror(errno));
+        if (online_sendto(fd, data, size, flags, &to) < 0)
+            VLOG("[network] broadcast echo to %s:%u failed: %s", ss_online_enabled() ? "<masked>" : inet_ntoa(to.sin_addr), ntohs(to.sin_port), strerror(errno));
     }
     if (!sweep) return;
     net_interface list[16];
@@ -919,7 +957,7 @@ static void echo_broadcast(int slot, int fd, const void *data, size_t size, int 
             uint32_t address = (self & mask) | host;
             if (address == self) continue;
             struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = port, .sin_addr.s_addr = htonl(address)};
-            if (sendto(fd, data, size, flags | MSG_DONTWAIT, (struct sockaddr *)&to, sizeof to) >= 0) ++sent;
+            if (online_sendto(fd, data, size, flags | MSG_DONTWAIT, &to) >= 0) ++sent;
         }
     }
     static int sweeps_logged;
@@ -948,7 +986,7 @@ static pthread_mutex_t trace_lock = PTHREAD_MUTEX_INITIALIZER;
 static void trace_packet(int slot, uint32_t s, const char *what, const struct sockaddr_in *at, const uint8_t *data,
                          ssize_t size)
 {
-    if (!net_trace() || slot < 0 || size < 0) return;
+    if (ss_online_enabled() || !net_trace() || slot < 0 || size < 0) return;
     uint8_t send = what[0] == 's', type = size ? data[0] : 0;
     uint32_t peer = at ? at->sin_addr.s_addr : 0;
     uint16_t port = at ? at->sin_port : 0;
@@ -978,12 +1016,31 @@ static uint32_t do_send(uint32_t s, uint32_t buffer, uint32_t size, uint32_t fla
     if (size && !void_vm_readable(buffer, size)) return fail(WSA_EFAULT);
     struct sockaddr_in in;
     if (to && !sockaddr_from_guest(to, tolen, &in)) return UINT32_MAX;
+    int datagram = sockets[slot].type == 2;
+    int online = ss_online_active() || ss_online_private_route();
+    if (!to && datagram && online) {
+        socklen_t len = sizeof in;
+        if (getpeername(fd, (struct sockaddr *)&in, &len)) return fail_errno();
+        to = 1;
+    }
+    if (to && datagram && online) {
+        uint16_t source = sockets[slot].port;
+        if (!source) { struct sockaddr_in bound; socklen_t len = sizeof bound;
+            if (!getsockname(fd, (struct sockaddr *)&bound, &len)) source = bound.sin_port;
+            if (!source) {
+                memset(&bound, 0, sizeof bound); bound.sin_family = AF_INET;
+                if (bind(fd, (struct sockaddr *)&bound, sizeof bound) || getsockname(fd, (struct sockaddr *)&bound, &len)) return fail_errno();
+                source = bound.sin_port;
+            } }
+        if (ss_online_redirect(&in.sin_addr.s_addr, &in.sin_port, source) < 0) return fail(10065u);
+    }
     int blocking = is_blocking(slot);
     ssize_t sent;
     if (blocking) void_blocking_begin();
     int host_flags = (int)(flags & 7u) | MSG_NOSIGNAL;
     do sent = !to ? send(fd, GPTR(buffer), size, host_flags)
             : in.sin_addr.s_addr == INADDR_BROADCAST ? send_broadcast(fd, GPTR(buffer), size, host_flags, &in)
+            : datagram ? online_sendto(fd, GPTR(buffer), size, host_flags, &in)
             : sendto(fd, GPTR(buffer), size, host_flags, (struct sockaddr *)&in, sizeof in);
     while (sent < 0 && errno == EINTR && blocking);
     if (blocking) void_blocking_end();
@@ -997,7 +1054,7 @@ static uint32_t do_send(uint32_t s, uint32_t buffer, uint32_t size, uint32_t fla
             static atomic_int failures;
             if (net_trace() || atomic_fetch_add(&failures, 1) < 5)   /* EPERM: Android refuses the local network */
                 void_log("[network] send %X (%u bytes%s%s) failed: %s", s, size, to ? " to " : "",
-                         to ? inet_ntoa(in.sin_addr) : "", strerror(errno));
+                         to ? "<masked>" : "", strerror(errno));
         }
         return e;
     }
@@ -1032,6 +1089,7 @@ static uint32_t do_recv(uint32_t s, uint32_t buffer, uint32_t size, uint32_t fla
         }
         return fail(wsa_error(error));
     }
+    ss_online_restore(&in.sin_addr.s_addr, &in.sin_port);
     if (!(flags & 2u)) {
         trace_packet(slot, s, "recvfrom", &in, (const uint8_t *)GPTR(buffer), got < (ssize_t)size ? got : (ssize_t)size);
         if (datagram && length >= sizeof in) note_peer(slot, &in);
@@ -1096,6 +1154,7 @@ static int receive_try(const net_receive *r)
         overlapped_done(r->overlapped, OV_ERROR | wsa_error(errno), 0);
         return 1;
     }
+    ss_online_restore(&in.sin_addr.s_addr, &in.sin_port);
     uint32_t bytes = got > (ssize_t)r->size ? r->size : (uint32_t)got;
     trace_packet(r->slot, r->socket, "recvfrom", &in, (const uint8_t *)GPTR(r->buffer), bytes);
     if (length >= sizeof in) {
@@ -1332,6 +1391,13 @@ static uint32_t do_wsaioctl(uint32_t s, uint32_t code, uint32_t out, uint32_t ou
     if (code == 0x4004747Fu) {                           /* SIO_GET_INTERFACE_LIST: INTERFACE_INFO[] */
         net_interface list[16];
         int n = interfaces(list, 16);
+        uint32_t vip = 0;
+        if (ss_online_enabled()) {
+            void_blocking_begin(); vip = ss_online_virtual(); void_blocking_end();
+        }
+        if (vip) { memset(list, 0, sizeof list); n = 1; list[0].address = vip;
+            list[0].netmask = htonl(0xFFFF0000u); list[0].flags = IFF_UP | IFF_BROADCAST; }
+        else if (ss_online_private_route()) n = 0;
         uint32_t need = 76u * (uint32_t)n;
         if (!out || out_size < need || !void_vm_writable(out, need)) return fail(WSA_EFAULT);
         memset(GPTR(out), 0, need);
@@ -1571,7 +1637,8 @@ WINAPI_EXPORT("wininet.dll", InternetGetConnectedState, 2)
     net_interface list[16];
     int n = interfaces_recent(list, 16), lan = 0;
     for (int i = 0; i < n; ++i)
-        lan |= (list[i].flags & IFF_BROADCAST) && !(list[i].flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) && list[i].address;
+        lan |= ss_online_enabled() ? (list[i].flags & IFF_UP) && !(list[i].flags & IFF_LOOPBACK) && list[i].address
+            : (list[i].flags & IFF_BROADCAST) && !(list[i].flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) && list[i].address;
     if (ARG(0) && void_vm_writable(ARG(0), 4)) MEM32(ARG(0)) = lan ? 0x12u : 0x30u;   /* RAS installed + LAN, or + offline */
     static int told = -1;
     if (told != lan) { told = lan; void_log("[network] InternetGetConnectedState: %s", lan ? "LAN" : "no LAN interface"); }

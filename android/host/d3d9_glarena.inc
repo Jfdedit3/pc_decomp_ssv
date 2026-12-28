@@ -24,6 +24,9 @@ typedef struct {
     arena_piece *free;
 } arena_block;
 static arena_block arena_blocks[ARENA_BLOCKS];
+static unsigned arena_failures;
+static uint32_t arena_retry_frame;
+static unsigned arena_failure_context;
 static unsigned arena_last;         /* the block that gave the last piece */
 typedef struct { uint32_t frame, at, size; unsigned block; } arena_waiting;
 static arena_waiting *arena_wait;   /* freed pieces the GPU may still read, oldest first */
@@ -94,6 +97,7 @@ static void arena_collect(void)
         d3d_gl_forget_buffer(k->gl);
         glDeleteBuffers(1, &k->gl);
         k->gl = 0; k->count = 0; k->largest = 0;
+        d3d_shader_memory_freed();
     }
 }
 
@@ -109,6 +113,25 @@ static void arena_report(void)
     for (unsigned i = 0; i < arena_wait_count; ++i) waiting += arena_wait[i].size;
     void_log("[gpumem] shared static buffers: %u blocks, bytes=%llu unused=%llu waiting=%llu", blocks,
         (unsigned long long)blocks * ARENA_BLOCK_BYTES, (unsigned long long)unused, (unsigned long long)waiting);
+}
+
+/* Render thread, only after glFinish: keep live pieces and release every empty block. */
+void d3d_gl_trim_arenas(void)
+{
+    arena_report();
+    uint32_t done = d3d_gl_frames_done;
+    d3d_gl_frames_done = d3d_gl_frames_sent + 1u;
+    arena_collect();
+    d3d_gl_frames_done = done;
+    for (arena_block *k = arena_blocks; k < arena_blocks + ARENA_BLOCKS; ++k) {
+        if (!k->gl || k->count != 1 || k->free[0].size != ARENA_BLOCK_BYTES) continue;
+        d3d_gl_forget_buffer(k->gl);
+        glDeleteBuffers(1, &k->gl);
+        k->gl = 0; k->count = 0; k->largest = 0;
+        d3d_shader_memory_freed();
+        free(k->free); k->free = NULL; k->room = 0;
+    }
+    arena_report();
 }
 
 /* A place for b in one of the blocks; 0 = it needs its own GL buffer. */
@@ -133,11 +156,27 @@ static int arena_take(d3d_buffer *b)
         }
         k->largest = largest;
     }
+    unsigned context = d3d_shader_retry_generation();
+    if (arena_failure_context != context) { arena_failures = 0; arena_failure_context = context; }
+    if (arena_failures && (int32_t)(d3d_gl_frames_sent - arena_retry_frame) < 0) return 0;
     for (unsigned at = 0; at < ARENA_BLOCKS; ++at) if (!arena_blocks[at].gl) {
         arena_block *k = &arena_blocks[at];
+        d3d_gl_settle_errors();
         glGenBuffers(1, &k->gl);
         glBindBuffer(GL_COPY_WRITE_BUFFER, k->gl);
         glBufferData(GL_COPY_WRITE_BUFFER, ARENA_BLOCK_BYTES, NULL, GL_STATIC_DRAW);
+        GLenum error = glGetError();
+        if (error) {
+            arena_retry_frame = d3d_gl_frames_sent + 60u;
+            unsigned count = ++arena_failures;
+            if (count == 1 || count == 10 || count == 100)
+                void_log("[gl] arena storage failed: %04X; standalone buffers for 60 frames, failures=%u", error, count);
+            d3d_gl_forget_buffer(k->gl);
+            glDeleteBuffers(1, &k->gl);
+            k->gl = 0;
+            return 0;
+        }
+        arena_failures = 0;
         k->count = 0; k->largest = 0;
         arena_give(at, 0, ARENA_BLOCK_BYTES);
         if (!k->count) { glDeleteBuffers(1, &k->gl); k->gl = 0; return 0; }

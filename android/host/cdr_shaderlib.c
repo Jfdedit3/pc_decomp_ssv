@@ -1,5 +1,9 @@
 #include "cdr_shaderlib.h"
+#ifdef SS_GLES_SHADER_LIBRARY
+#include "cdr_shader_library_gles.inc"      /* the same without the SPIR-V words (build_android.py) */
+#else
 #include "cdr_shader_library.inc"
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>

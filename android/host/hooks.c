@@ -2,6 +2,7 @@
 /* Android has no Windows desktop hook chain. Report installation failure so
  * callers keep their ordinary window/DirectInput path without a fake handle. */
 #include "host.h"
+#include <stdatomic.h>
 
 static uint32_t unavailable_hook(void)
 {
@@ -48,8 +49,8 @@ static int ss_audio_entry_body(uint32_t va)
 {
     switch (va) {
     case 0x1004B527u: { /* exported setSpeakerMode(System*, mode), ret 8 */
-        const char *stereo = getenv("SS_FMOD_STEREO");
         uint32_t requested = ARG(1);
+        const char *stereo = getenv("SS_FMOD_STEREO");
         if (stereo && !strcmp(stereo, "1")) MEM32(g_esp + 8) = 2; /* FMOD_SPEAKERMODE_STEREO */
         void_log("[ss-audio] setSpeakerMode requested=%u effective=%u", requested, ARG(1));
         return 0;
@@ -76,4 +77,16 @@ static int ss_audio_entry_body(uint32_t va)
         MEM32(g_esp + 4) = 0x18011BE0u; return 0;
     default: return 0;
     }
+}
+
+/* Once per API/result, shared by C and C++ exports; no successful-call logging. */
+void ss_fmod_result(uint32_t api, uint32_t result)
+{
+    static const char *const names[] = {"createDSP", "createSound", "playSound", "playDSP", "createStream", "createDSPByType"};
+    static _Atomic uint32_t seen[6][5];
+    if (!result || api >= 6) return;
+    uint32_t slot = result < 128 ? result : 128;
+    uint32_t bit = 1u << (slot % 32);
+    if (!(atomic_fetch_or_explicit(&seen[api][slot / 32], bit, memory_order_relaxed) & bit))
+        void_log("[ss-audio] %s failed result=%u (once per API/result)", names[api], result);
 }

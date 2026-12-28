@@ -237,7 +237,7 @@ static const struct { uint8_t stream, step, count; uint16_t ring, mask; } rv_lin
 
 /* Whole call: 1 if done, 0 (nothing written) if the caller must use the general code.
  * thiscall(in, out, channels, frames, rate, dry gain, channel mask); args is the guest stack at the entry. */
-int ss_fmod_reverb_block(void *guest, uint32_t object, const void *args)
+static int ss_fmod_reverb_stereo_block(void *guest, uint32_t object, const void *args)
 {
     unsigned char *m = guest, *o = m + object;
     const unsigned char *arg = args;
@@ -356,5 +356,5 @@ int ss_fmod_reverb_block(void *guest, uint32_t object, const void *args)
 #undef RV_RANGE
 #undef RV_LIMIT
 #else
-int ss_fmod_reverb_block(void *guest, uint32_t object, const void *args) { (void)guest; (void)object; (void)args; return 0; }
+static int ss_fmod_reverb_stereo_block(void *guest, uint32_t object, const void *args) { (void)guest; (void)object; (void)args; return 0; }
 #endif

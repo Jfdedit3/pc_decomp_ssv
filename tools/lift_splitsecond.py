@@ -70,6 +70,10 @@ def hook_scheduler_fps(address, text):
     text = text.replace(old, '    if (port_fps_scheduler_active() || CMP_L(_flag_a, _flag_b)) goto L_00558A03; /* 0x005589FD */', 1)
     return text.replace('#include "functions.h"\n', '#include "functions.h"\nextern int port_fps_scheduler_active(void);\n', 1)
 
+def hook_rewind_rings(address, text):
+    from fps_hooks import fps_hooks
+    return fps_hooks(text)
+
 def hook_slowmo_fps(address, text):
     """Race tick consumer 0x4B5080 forces ONE tick per frame while the
     single-player crash-cam / HUD slow-down flags are set (stock slow-mo =
@@ -148,13 +152,50 @@ def hook_sleep_trace(address, text):
     return text
 
 
+def hook_pad_labels(address, text):
+    """Typed pad names and the prompt movie's existing key-cap fields."""
+    include = '#include "functions.h"\n'
+    declaration = ('extern uint32_t ss_pad_dictionary(uint32_t, int);\n'
+                   'extern uint32_t ss_pad_binding_key(uint32_t, uint32_t);\n'
+                   'extern uint32_t ss_pad_pov_key(uint32_t, uint32_t);\n'
+                   'extern uint32_t ss_pad_hud_record(uint32_t);\n'
+                   'extern unsigned ss_pad_source_get(void);\n'
+                   'extern void ss_pad_prompts_frame(void);\n')
+    sites = {
+        'L_00A15DF0': '    { uint32_t pad_name = ss_pad_dictionary(MEM32(esp + 4), 0); if (pad_name) { eax = pad_name; esp += 8; RECOMP_REGS_OUT(); return; } }\n',
+        'L_0040DF80': '    { uint32_t pad_key = ss_pad_binding_key(MEM32(esp + 4), MEM32(esp + 8)); if (pad_key) { eax = pad_key; esp += 16; RECOMP_REGS_OUT(); return; } }\n',
+        'L_00561F78': '    MEM32(esp + 0x10) = ss_pad_hud_record(MEM32(esp + 0x10));\n',
+        'L_0044ED8B': '    if (MEM32(ecx + 0xC) == 2) edx = ss_pad_pov_key(edx, MEM32(ecx + 0x10));\n',
+        'L_00562148': '    if (ss_pad_source_get() == 2 && MEM32(eax + ecx + 0xC) == 2) esi = ss_pad_pov_key(esi, MEM32(eax + ecx + 0x10));\n',
+        'L_004D61B0': '    RECOMP_REGS_OUT(); ss_pad_prompts_frame(); RECOMP_REGS_IN();\n',
+        'L_004D6559': '    RECOMP_REGS_OUT(); ss_pad_prompts_frame(); RECOMP_REGS_IN();\n',
+    }
+    changed = False
+    for label, line in sites.items():
+        head = '\n' + label + ':\n'
+        if head in text and head + line not in text:
+            text = text.replace(head, head + line, 1)
+            changed = True
+    # Controls rows always name the selected physical object, even after a touch scroll.
+    call = '    RECOMP_CALL(sub_00A15DF0); /* 0x0044EDD5: call 0xa15df0 */\n    RECOMP_FLAGS_IN();\n'
+    line = '    { uint32_t pad_name = ss_pad_dictionary(MEM32(esp - 4), 1); if (pad_name) eax = pad_name; }\n'
+    if call in text and call + line not in text:
+        text = text.replace(call, call + line, 1)
+        changed = True
+    if changed and declaration not in text:
+        if include not in text:
+            raise ValueError('pad-label hook: functions.h include missing')
+        text = text.replace(include, include + declaration, 1)
+    return text
+
+
 def hook_menu_touch(address, text):
     """Both exits of 004D6150: touch in the menus, text fields, title step. Entry of 004183D0: no boot films (ss_ui_touch.c)."""
     frame, boot = "ss_ui_frame(esi)", "ss_ui_boot_next(ecx)"
     for label, call in (("L_004D61B0", frame), ("L_004D6559", frame), ("L_004183D0", boot)):
         head = f"\n{label}:\n"
         line = f"    RECOMP_REGS_OUT(); {call}; RECOMP_REGS_IN(); /* menu touch */\n"
-        if head not in text or head + line in text:
+        if head not in text or line in text.split(head, 1)[1].split('\nL_', 1)[0]:
             continue
         text = text.replace(head, head + line, 1)
         extern = f"extern void {call.split('(')[0]}(uint32_t);\n"
@@ -230,8 +271,8 @@ def hook_scene(address, text):
 
 
 HOST_HOOKS = [("splitsecond", 0, adapt_livery), ("splitsecond", 0, adapt_havok_native), ("splitsecond", 0, adapt_native_lib), ("splitsecond", 0, hook_intro_skip), ("splitsecond", 0, hook_menu_touch), ("splitsecond", 0, hook_camera), ("splitsecond", 0, hook_scene), ("splitsecond", 0, hook_ai_fps),
-              ("splitsecond", 0, hook_scheduler_fps), ("splitsecond", 0, hook_slowmo_fps), ("splitsecond", 0, hook_jobwait_native),
-              ("splitsecond", 0, hook_sleep_trace)]
+              ("splitsecond", 0, hook_scheduler_fps), ("splitsecond", 0, hook_slowmo_fps), ("splitsecond", 0, hook_rewind_rings), ("splitsecond", 0, hook_jobwait_native),
+              ("splitsecond", 0, hook_sleep_trace), ("splitsecond", 0, hook_pad_labels)]
 
 
 def catalog_options(spec):
@@ -259,14 +300,47 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def hook_fmod_results(text):
+    """Keep the shipped FMOD results visible, once per API/error in the host."""
+    import re
+    # C exports and their C++ targets; game and Event DLL use both forms.
+    apis = {0x10002072: 0, 0x1004BB86: 0, 0x10001FEE: 1, 0x1004BB2C: 1,
+            0x10002195: 2, 0x1004BC46: 2, 0x100021DC: 3, 0x1004BC73: 3,
+            0x10002030: 4, 0x1004BB59: 4, 0x100020AD: 5, 0x1004BBAD: 5}
+    changed = False
+    def instrument(match):
+        nonlocal changed
+        va = int(match[1], 16)
+        body = match[0]
+        if va not in apis:
+            return body
+        call = f'    if (eax) ss_fmod_result({apis[va]}u, eax);\n'
+        changed = True
+        if call in body:
+            return body
+        body, count = re.subn(r'(?m)^    (?=RECOMP_FLAGS_OUT\(\); esp \+=)', call + '    ', body)
+        if count != 1:
+            raise ValueError(f'FMOD result epilogue changed: {va:08X}, count={count}')
+        return body
+    text = re.sub(r'^void sub_([0-9A-F]{8})\(void\) \{.*?(?=^void sub_|\Z)', instrument, text, flags=re.M | re.S)
+    declaration = 'extern void ss_fmod_result(uint32_t api, uint32_t result);\n'
+    if changed and declaration not in text:
+        text = text.replace('#include "functions.h"\n', '#include "functions.h"\n' + declaration, 1)
+    return text
+
+
 def apply_host_adapter(spec, address, text):
     # Verified exported FMOD 4.28.9 stdcall entry points. Keep the original
     # implementation and ABI; host diagnostics may adjust init arguments.
     if spec['name'] == 'fmodex':
         text = adapt_fmod_native(text)
+        text = hook_fmod_results(text)
         for va in (0x1004B527, 0x1004B389, 0x1004B3D1, 0x1004B434):
             marker = f'    RECOMP_ENTER(0x{va:08X}u);'
             text = text.replace(marker, marker + f'\n    RECOMP_REGS_OUT(); ss_audio_entry(0x{va:08X}u); RECOMP_REGS_IN();')
+    if spec["name"] == "splitsecond":
+        from port_settings_hooks import settings_hooks
+        text = settings_hooks(text, scopes=False)  # retain QA reads and defer scopes until the build
     for name, hook_address, hook in HOST_HOOKS:
         if spec["name"] == name and address == hook_address:
             text = hook(address, text)
@@ -442,27 +516,53 @@ def main():
             # Incremental regeneration replaces a complete owning TU, preserving its peers.
             import re
             requested = set(args.function)
-            files = list(directory.glob('functions_*.c'))
-            touched = []
-            for source in files:
-                addresses = {int(a, 16) for a in re.findall(r'^void sub_([0-9A-F]{8})\(void\)', source.read_text(), re.M)}
-                if requested & addresses:
-                    touched.append((source, addresses))
+            report_path = directory / 'report.json'
+            previous_bytes = report_path.read_bytes()
+            previous = json.loads(previous_bytes)
+            game = spec['name'] == 'splitsecond'
+            if game:
+                from generated_roster import inventory, owners
+                if previous.get('module') != spec['file']:
+                    raise ValueError('Wrong incremental module report')
+                import settings_pipeline
+                if not args.input_image and (previous.get('image_sha256') != image_hash
+                                             or previous.get('original_sha256') != spec['sha256']):
+                    raise ValueError('Incremental image differs from report; regenerate the full module')
+                units = inventory(directory, previous, partial=bool(args.scratch_dir))
+                settings_pipeline.check_seed(previous, units, bool(args.scratch_dir))
+                touched = [(source, addresses) for source, (addresses, _) in units.items()
+                           if requested.intersection(addresses)]
+            else:
+                touched = []
+                for source in directory.glob('functions_*.c'):
+                    addresses = {int(a, 16) for a in re.findall(r'^void sub_([0-9A-F]{8})\(void\)', source.read_text(), re.M)}
+                    if requested & addresses:
+                        touched.append((source, addresses))
             if requested - set().union(*(a for _, a in touched)):
                 raise ValueError('Incremental entries must already exist; run a full module lift for new entries')
+            all_entries = [int(a, 0) for a in previous['dispatch_entries']]
+            replacements = {}
             for source, addresses in touched:
                 _, imports, decoder, functions, rejected = collect_functions(
                     binary, [{'address': a} for a in addresses], compact=True, **options)
                 functions = {a: f for a, f in functions.items() if a in addresses}
                 scratch = (output_root / '.incremental' if args.scratch_dir else ROOT / '.relay-scratch/p2/incremental') / spec['name']
-                previous = json.loads((directory / 'report.json').read_text())
-                all_entries = [int(a, 0) for a in previous['dispatch_entries']]
                 report = emit_functions(scratch, imports, decoder, functions, header_name='functions.h',
                                         chunk_prefix='replacement', additional_entries=all_entries,
                                         x87_locals=None if x87_requested is None else x87_requested.get(spec['name'], set()))
                 x87_seen.update((spec['name'], int(a, 0)) for a in report.get('x87_locals', {}))
-                body = '\n'.join((scratch / name).read_text() for name in report['sources'])
-                source.write_text(apply_host_adapter(spec, 0, body))
+                if game:
+                    data = settings_pipeline.replacement(scratch, report['sources'], source)
+                    replacements[source] = settings_pipeline.adapt_unit(
+                        spec, source, addresses, data, apply_host_adapter)
+                else:
+                    body = '\n'.join((scratch / name).read_text() for name in report['sources'])
+                    source.write_text(apply_host_adapter(spec, 0, body))
+            if game:
+                if (report_path.read_bytes() != previous_bytes
+                        or inventory(directory, previous, partial=bool(args.scratch_dir)) != units):
+                    raise ValueError('Incremental source selection or inputs changed during regeneration')
+                settings_pipeline.install(units, replacements)
             print(f'Updated {spec["name"]}: {len(requested)} requested functions in {len(touched)} TUs', flush=True)
             continue
         info, imports, decoder, functions, rejected = collect_functions(
@@ -472,7 +572,11 @@ def main():
                                 label=spec["file"], header_name="functions.h", chunk_prefix="functions",
                                 x87_locals=None if x87_requested is None else x87_requested.get(spec['name'], set()))
         x87_seen.update((spec['name'], int(a, 0)) for a in report.get('x87_locals', {}))
-        if HOST_HOOKS or spec['name'] == 'fmodex':
+        if spec['name'] == 'splitsecond':
+            import settings_pipeline
+            planned = dict(report, status='GENERATED', dispatch_entries=[hex(a) for a in sorted(functions)])
+            settings_pipeline.full_lift(directory, planned, spec, apply_host_adapter)
+        elif HOST_HOOKS or spec['name'] == 'fmodex':
             for relative in report["sources"]:
                 source = directory / relative
                 text = source.read_text(encoding="utf-8")

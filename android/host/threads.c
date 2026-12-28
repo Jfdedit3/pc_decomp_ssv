@@ -125,7 +125,7 @@ static inline __attribute__((always_inline)) void_thread *self_now(void)
      * it. As a plain C load it is ordered with the stores of bind and unbind. */
     void **tls;
     __asm__("mrs %0, tpidr_el0" : "=r"(tls));
-    struct recomp_cpu *cpu = (struct recomp_cpu *)tls[VOID_CPU_TLS_SLOT];
+    struct recomp_cpu *cpu = (struct recomp_cpu *)tls[void_cpu_tls_offset / sizeof(void *)];
     if (__builtin_expect(cpu != NULL, 1)) return (void_thread *)((char *)cpu - offsetof(void_thread, cpu));
     return self_unbound();
 }
@@ -963,13 +963,13 @@ static void void_cpu_bind(void_thread *t)
 #elif defined(__aarch64__)
     void **tls;
     __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tls));
-    void *cur = tls[VOID_CPU_TLS_SLOT];
+    void *cur = tls[void_cpu_tls_offset / sizeof(void *)];
     if (cur == (void *)&t->cpu) return;
-    if (cur) void_fatal("[cpu-tls] TLS slot %d of thread %x already holds %p", VOID_CPU_TLS_SLOT, t->id, cur);
+    if (cur) void_fatal("[cpu-tls] TLS byte offset %llu of thread %x already holds %p", (unsigned long long)void_cpu_tls_offset, t->id, cur);
 #if SS_PARALLEL_GUEST_BUILD
     void_host_state_bind(&t->host_state);
 #endif
-    tls[VOID_CPU_TLS_SLOT] = &t->cpu;
+    tls[void_cpu_tls_offset / sizeof(void *)] = &t->cpu;
     __asm__ volatile("" ::: "memory");
 #else
     void_cpu_tls = &t->cpu;
@@ -988,9 +988,9 @@ static void void_cpu_unbind(void)
     void **tls;
     __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tls));
 #if SS_PARALLEL_GUEST_BUILD
-    if (tls[VOID_CPU_TLS_SLOT]) void_host_state_unbind((char *)tls[VOID_CPU_TLS_SLOT] + sizeof(struct recomp_cpu));
+    if (tls[void_cpu_tls_offset / sizeof(void *)]) void_host_state_unbind((char *)tls[void_cpu_tls_offset / sizeof(void *)] + sizeof(struct recomp_cpu));
 #endif
-    tls[VOID_CPU_TLS_SLOT] = NULL;
+    tls[void_cpu_tls_offset / sizeof(void *)] = NULL;
     __asm__ volatile("" ::: "memory");
 #else
     void_cpu_tls = NULL;
@@ -2648,7 +2648,12 @@ static void sleep_ms(uint32_t ms)
 #if SS_PARALLEL_GUEST_BUILD
     uint64_t tt_sleep_start = now_ns();
 #endif
-    while (nanosleep(&ts, &ts) && errno == EINTR) {}
+    /* Match the periodic helpers by thread entry and interval, only with the frame loop parked. */
+    extern int void_android_background_wait(unsigned);
+    int helper = t_self && ((ms == 10 && t_self->start == 0x100471BCu) ||
+                            (ms == 5 && t_self->start == 0x00405EC0u));
+    if (!helper || !void_android_background_wait(ms))
+        while (nanosleep(&ts, &ts) && errno == EINTR) {}
 #if SS_PARALLEL_GUEST_BUILD
     uint64_t slept_ns = now_ns() - tt_sleep_start;
     tt_add(TT_SLEEP_NS, slept_ns);

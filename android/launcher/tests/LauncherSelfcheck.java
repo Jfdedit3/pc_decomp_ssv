@@ -49,11 +49,13 @@ public final class LauncherSelfcheck {
         moveRecovery(new File(fixtures, "work/move-recovery"));
         archiveMd5(new File(fixtures, "stored.zip"));
         downloadArchives(new File(fixtures, "downloads"));
+        addonFirst(new File(fixtures, "addon-first"));
         zip64(new File(fixtures, "zip64.zip"));
         unsafe(new File(fixtures, "unsafe.zip"), dists);
         stored(new File(fixtures, "stored.zip"), new File(fixtures, "stored.zmi"));
         editions(new File(fixtures, "editions.zip"), new File(fixtures, "editions"));
         sharedFixed(new File(fixtures, "shared-fixed"));
+        coupledArchives(new File(fixtures, "coupled-archives"));
         adopt(new File(fixtures, "adopt"));
         discovery(dists, new File(fixtures, "tree"));
         editionFolders(new File(fixtures, "edition-folders"));
@@ -787,6 +789,67 @@ public final class LauncherSelfcheck {
         check(Install.present(addon.parts.get(0), new File(work, "gold")) && Install.present(orig.parts.get(0), new File(work, "gold")),
             "one folder holds the add-on and the original");
         check(!new File(work, "gold/Manual.pdf").exists(), "what neither needs stays in the archive");
+    }
+
+    static void coupledArchives(File work) throws Exception {
+        work.mkdirs();
+        Spec.Distribution d = edition("racer", "base.dat", Collections.singletonList("base.dat"), Collections.singletonList("base.dat"));
+        Spec.Part base = d.parts.get(0); base.folder = "{storage}/game"; base.mount = true;
+        Spec.Part addon = new Spec.Part(); addon.id = "quarry"; addon.folder = base.folder;
+        addon.optional = true; addon.mount = true; addon.marker = "quarry.dat";
+        addon.required.add("quarry.dat"); addon.needed.add(new Glob("quarry.dat"));
+        Spec.Part extra = new Spec.Part(); extra.id = "modes"; extra.folder = base.folder;
+        extra.optional = true; extra.mount = true; extra.marker = "modes.dat";
+        extra.required.add("modes.dat"); extra.needed.add(new Glob("modes.dat"));
+        d.parts.add(0, addon); d.parts.add(extra);
+        File target = new File(work, "game");
+        for (boolean combined : new boolean[]{true, false}) {
+            File archive = new File(work, combined ? "combined.zip" : "quarry-only.zip");
+            try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(new FileOutputStream(archive))) {
+                for (String name : combined ? Arrays.asList("base.dat", "quarry.dat", "modes.dat") : Collections.singletonList("quarry.dat")) {
+                    out.putNextEntry(new java.util.zip.ZipEntry("copy/" + name)); out.write(1); out.closeEntry();
+                }
+            }
+            Zip zip = new Zip(new FileInputStream(archive).getChannel());
+            List<Install.ArchivePart> plans = Install.plan(zip, Collections.singletonList(d));
+            check(plans.size() == 1, "coupled parts use one archive target");
+            Install.ArchivePart plan = plans.get(0);
+            check(plan.part == (combined ? base : addon), "required part is primary regardless of discovery order");
+            check(Install.mountable(plan), "combined or Quarry-only archive can be mounted");
+            check(Install.additive(plan) == !combined, "Quarry-only archive merges instead of replacing the game");
+            Install.UnpackJob job = new Install.UnpackJob(null, zip, plans, Collections.singletonList(target)); job.run();
+            check(job.failure == null && new File(target, "base.dat").isFile()
+                && new File(target, "quarry.dat").isFile() && new File(target, "modes.dat").isFile(),
+                "combined archive and later Quarry-only archive preserve all parts");
+        }
+        check(Install.discover(d, target).size() == 3, "combined folder discovers game and both optional parts");
+    }
+
+    static void addonFirst(File work) throws Exception {
+        work.mkdirs();
+        Spec.Distribution d = edition("racer", "base.dat", Collections.singletonList("base.dat"), Collections.singletonList("base.dat"));
+        Spec.Part base = d.parts.get(0), addon = new Spec.Part();
+        base.folder = new File(work, "game").getAbsolutePath();
+        addon.id = "quarry"; addon.optional = true; addon.folder = base.folder;
+        addon.marker = "quarry.dat"; addon.required.add("quarry.dat"); addon.needed.add(new Glob("quarry.dat"));
+        d.parts.add(addon);
+        File target = new File(work, "game"); target.mkdirs();
+        Files.write(new File(target, "quarry.dat").toPath(), new byte[]{7});
+        check(Install.onlyAddons(d, base, target), "Quarry-only folder accepts the base archive");
+        File foreign = new File(target, "unrelated.txt"); Files.write(foreign.toPath(), new byte[]{9});
+        check(!Install.onlyAddons(d, base, target), "mixed folder keeps the separate-target behavior");
+        foreign.delete();
+        File archive = new File(work, "base.zip");
+        try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(new FileOutputStream(archive))) {
+            out.putNextEntry(new java.util.zip.ZipEntry("base.dat")); out.write(new byte[]{1}); out.closeEntry();
+        }
+        Zip zip = new Zip(new FileInputStream(archive).getChannel());
+        List<Install.ArchivePart> plans = Install.plan(zip, Collections.singletonList(d));
+        Install.UnpackJob job = new Install.UnpackJob(null, zip, plans, Collections.singletonList(target)); job.run();
+        check(job.failure == null && Install.present(base, target) && Install.present(addon, target)
+            && Files.readAllBytes(new File(target, "quarry.dat").toPath())[0] == 7,
+            "game imported after Quarry preserves the existing add-on");
+        check(!Install.onlyAddons(d, base, target), "complete game uses existing replacement behavior");
     }
 
     static void sharedFixed(File work) throws Exception {

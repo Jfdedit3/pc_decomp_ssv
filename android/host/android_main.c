@@ -2,6 +2,7 @@
 #ifdef CRASHDAY_ANDROID_APP
 #define _GNU_SOURCE
 #include "host.h"
+#include "ss_online.h"
 #include "input.h"
 extern int void_input_debug_enabled(void);
 extern void void_input_configure_debug(void);
@@ -282,7 +283,7 @@ uint64_t void_game_pause_state(void)
 int void_android_game_paused(void)
 {
     extern int void_net_session_active(void);
-    uint64_t want = (void_audio_pause_state() & 1u) && !void_net_session_active();
+    uint64_t want = (void_audio_pause_state() & 1u) && !void_net_session_active() && !ss_online_active();
     uint64_t state = void_game_pause_state();
     while ((state & 1u) != want)
         if (__atomic_compare_exchange_n(&game_pause_state, &state, (state & ~UINT64_C(1)) + 2u + want, 0,
@@ -409,7 +410,7 @@ int void_android_display_size(int *w, int *h)
 int void_android_render_ready(void)
 {
     extern int void_net_session_active(void);
-    int paused = void_android_game_paused(), playing = !paused && void_net_session_active();
+    int paused = void_android_game_paused(), playing = !paused && (void_net_session_active() || ss_online_active());
     pthread_mutex_lock(&window_lock);
     int ready = !paused && (window != NULL || playing);
     pthread_mutex_unlock(&window_lock);
@@ -456,6 +457,34 @@ void void_android_window_ack(uint32_t serial)
     if ((int32_t)(serial - window_acked) > 0) window_acked = serial;
     pthread_cond_broadcast(&window_ack_cond);
     pthread_mutex_unlock(&window_lock);
+}
+
+/* Single-player HOME only. The frame loop checks render readiness again
+ * after waking. Do not extend sleeps during LAN discovery or a live session. */
+static _Atomic int frame_parked;
+int void_android_background_wait(unsigned sleep_ms)
+{
+    extern int void_net_lan_open(void);
+    if (sleep_ms && !atomic_load_explicit(&frame_parked, memory_order_relaxed)) return 0;
+    pthread_once(&window_ack_once, init_window_ack);
+    struct timespec until;
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    struct timespec minimum = until;
+    minimum.tv_nsec += sleep_ms * 1000000L;
+    if (minimum.tv_nsec >= 1000000000L) { ++minimum.tv_sec; minimum.tv_nsec -= 1000000000L; }
+    until.tv_nsec += 250000000L;
+    if (until.tv_nsec >= 1000000000L) { ++until.tv_sec; until.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&window_lock);
+    int wait = (void_audio_pause_state() & 1u) && !void_net_lan_open() && !ss_online_active();
+    if (wait) {
+        if (!sleep_ms) atomic_store_explicit(&frame_parked, 1, memory_order_relaxed);
+        pthread_cond_timedwait(&window_ack_cond, &window_lock, &until);
+        if (!sleep_ms) atomic_store_explicit(&frame_parked, 0, memory_order_relaxed);
+    }
+    pthread_mutex_unlock(&window_lock);
+    if (wait && sleep_ms)
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &minimum, NULL) == EINTR) {}
+    return wait;
 }
 
 static int wait_window_ack(uint32_t serial)
@@ -529,6 +558,10 @@ void void_android_set_paused(int pause)
         next = ((state & ~UINT64_C(1)) + 2u) | (pause ? 1u : 0u);
     } while (!__atomic_compare_exchange_n(&pause_state, &state, next, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
     void_android_game_paused();
+    pthread_once(&window_ack_once, init_window_ack);
+    pthread_mutex_lock(&window_lock);
+    pthread_cond_broadcast(&window_ack_cond);
+    pthread_mutex_unlock(&window_lock);
     port_fps_rebase();
     extern void crashday_adpf_cancel(int blocked);
     crashday_adpf_cancel(!void_android_render_ready());
@@ -645,13 +678,90 @@ JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeBackground(J
     reclaim_background();
 }
 
+static atomic_int task_close;
+static void *close_removed_task(void *unused)
+{
+    (void)unused;
+    extern unsigned void_files_save_writers(void);
+    extern void void_process_exit_now(uint32_t);
+    /* Completed saves were synced at close, before the swipe. Give an in-flight
+     * transaction a short grace period; an unfinished temporary cannot replace
+     * the previous save. Never wait for engine/DLL teardown or a lost surface. */
+    struct timespec record_grace = {0, 100000000}; nanosleep(&record_grace, NULL);
+    struct timespec delay = {0, 10000000};
+    for (unsigned i = 0; i < 100 && void_files_save_writers(); ++i) nanosleep(&delay, NULL);
+    void_process_exit_now(0);
+    return NULL;
+}
+
+JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeClose(JNIEnv *env, jclass type, jboolean immediate)
+{
+    (void)env; (void)type;
+    if (immediate) {
+        extern void void_process_exit_now(uint32_t);
+        void_process_exit_now(0);
+    }
+    if (atomic_exchange(&task_close, 1)) return;
+    pthread_t thread;
+    if (!pthread_create(&thread, NULL, close_removed_task, NULL)) pthread_detach(thread);
+    else {
+        extern void void_process_exit_now(uint32_t);
+        void_process_exit_now(0);
+    }
+}
+
+JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeCheats(JNIEnv *env, jclass type, jboolean power, jint speed, jboolean rivals, jboolean unlock)
+{
+    (void)env; (void)type;
+    ss_port_cheats_set(power, speed, rivals, unlock);
+}
+
 /* Other players are in the session: GameActivity keeps the process and its network alive (SessionService). */
 JNIEXPORT jboolean JNICALL Java_org_splitsecond_port_GameActivity_nativeSession(JNIEnv *env, jclass type)
 {
     extern int void_net_session_active(void);
     (void)env;
     (void)type;
-    return (jboolean)(void_net_session_active() != 0);
+    return (jboolean)(void_net_session_active() || ss_online_active());
+}
+
+/* Cached before any guest threads start. Keep the class, never an Activity. */
+static JavaVM *lan_vm;
+static jclass lan_class;
+static jmethodID lan_update;
+
+static void lan_update_call(void)
+{
+    JNIEnv *env = NULL;
+    int status = (*lan_vm)->GetEnv(lan_vm, (void **)&env, JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if ((*lan_vm)->AttachCurrentThread(lan_vm, &env, NULL)) return;
+    } else if (status != JNI_OK) return;
+    (*env)->CallStaticVoidMethod(env, lan_class, lan_update);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        void_log("[network] could not update LAN locks");
+    }
+    if (status == JNI_EDETACHED) (*lan_vm)->DetachCurrentThread(lan_vm);
+}
+
+void void_android_lan_changed(void)
+{
+    if (!lan_update) return;
+    extern int void_machine_is_owned(void);
+    /* The Wi-Fi service may answer slowly: other guest threads go on meanwhile. */
+    int release = void_machine_is_owned();
+    if (release) void_blocking_begin();
+    lan_update_call();
+    if (release) void_blocking_end();
+}
+
+JNIEXPORT jboolean JNICALL Java_org_splitsecond_port_GameActivity_nativeLan(JNIEnv *env, jclass type)
+{
+    extern int void_net_lan_open(void);
+    (void)env;
+    (void)type;
+    return (jboolean)void_net_lan_open();
 }
 
 JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativePause(JNIEnv *env, jclass type, jboolean pause)
@@ -756,11 +866,15 @@ static int private_folder(JNIEnv *env, const char *name, char *out, size_t cap)
 JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeStart(JNIEnv *env, jclass type,
     jstring game, jstring images, jstring data, jobject assets, jboolean crash_test, jint render_scale)
 {
-    (void)type;
     if (render_scale < 25 || render_scale > 200) return EINVAL;
     extern void void_android_asset_init(JNIEnv *, jobject);
     void_android_asset_init(env, assets);
     if (game_started) return 0;
+    if (!lan_class && !(*env)->GetJavaVM(env, &lan_vm)) {
+        lan_class = (*env)->NewGlobalRef(env, type);
+        if (lan_class) lan_update = (*env)->GetStaticMethodID(env, type, "updateLanLocks", "()V");
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
     int error = copy_path(env, game, game_dir, sizeof game_dir);
     if (error) return error;
     error = copy_path(env, images, images_dir, sizeof images_dir);
@@ -792,18 +906,35 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeStart(JNIEnv
         setenv("VOID_COUNT_THUNKS", "1", 1);
     /* <data>/dump-frames and <data>/trace-frame hold one decimal (VOID_DUMP_FRAMES /
      * VOID_TRACE_FRAME). Absent files leave the stock path alone. */
-    /* P5f stereo/native DSP plus P5g MPEG. Reverb's native adapter admits
+    /* Native DSP plus MPEG. The game retains its six-channel mixer. Reverb's native adapter admits
      * only its verified small domain and otherwise runs the lifted function.
      * Environment and
      * per-title files below retain explicit overrides, including zero. */
     setenv("SS_FMOD_NATIVE_DSP", "1", 0);
-    setenv("SS_FMOD_STEREO", "1", 0);
     setenv("SS_FMOD_NATIVE_DSP_DISABLE", "", 0);
     static const char *const diag_env[][2] = {
+        { "shadow-softness", "SS_BOA_SHADOW_SOFTNESS" },
+        { "shadow-distance", "SS_BOA_SHADOW_DISTANCE" },
+        { "opponent-cars", "SS_BOA_OPPONENT_CARS" },
+
+        { "aa", "SS_BOA_AA" },
+        { "sharpen", "SS_BOA_SHARPEN" },
+
+        { "gles-deband", "SS_BOA_DEBAND" },
+        { "anisotropy", "SS_BOA_ANISOTROPY" },
+
+        { "motion-blur", "SS_BOA_MOTION_BLUR" },
+        { "vignette", "SS_BOA_VIGNETTE" },
+        { "screen-gradient", "SS_BOA_SCREEN_GRADIENT" },
+        { "lens-flare", "SS_BOA_LENS_FLARE" },
+        { "explosion-shake", "SS_BOA_EXPLOSION_SHAKE" },
+
         { "input-debug", "SS_INPUT_DEBUG" },
         { "ui-debug", "PORT_UI_DEBUG" },
         { "net-trace", "SS_NET_TRACE" },            /* network.c: 1 = log the datagrams by kind */
         { "frame-times", "SS_FRAME_LOG" },
+        { "fps-gate", "SS_FPS_GATE" },
+        { "slow-motion-60", "SS_SLOW_MOTION_60" },
         { "frame-csv", "SS_FRAME_CSV" },
         { "machine-direct", "SS_MACHINE_DIRECT" },
         { "machine-priority", "SS_MACHINE_PRIORITY" },
@@ -829,6 +960,7 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeStart(JNIEnv
         { "livery-mt", "SS_LIVERY_MT" },
         { "livery-cache", "SS_LIVERY_CACHE" },
         { "lock-shadow", "SS_LOCK_SHADOW" },
+        { "palette-ring", "SS_PALETTE_RING" },
         { "rtsync-async", "SS_RTSYNC_ASYNC" },
         { "sleep-skip", "SS_SLEEP_SKIP" },
         { "worker-nice", "SS_WORKER_NICE" },
@@ -840,9 +972,9 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeStart(JNIEnv
         { "machine-signal-unlocked", "SS_MACHINE_SIGNAL_UNLOCKED" },
         { "reverb-capture", "SS_REVERB_CAPTURE" },
         { "wait-direct", "SS_WAIT_DIRECT" },
-        { "fmod-stereo", "SS_FMOD_STEREO" },
         { "fmod-native-dsp", "SS_FMOD_NATIVE_DSP" },
         { "fmod-dsp-stats", "SS_FMOD_DSP_STATS" },
+        { "audio-channel-test", "SS_AUDIO_CHANNEL_TEST" },
         { "fmod-block", "SS_FMOD_BLOCK" },
         { "fmod-no-reverb", "SS_FMOD_NO_REVERB" },
         { "fmod-max-channels", "SS_FMOD_MAX_CHANNELS" },
@@ -951,9 +1083,31 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeStart(JNIEnv
         port_fps_set_host_ticks(!(host && !strcmp(host, "0")));
         const char *power = getenv("SS_POWER_CHEAT");              /* userdata/power-cheat, else the player's option */
         if (!power) power = getenv("PORT_OPTION_POWER_CHEAT");
-        port_power_cheat_set_enabled(power && !strcmp(power, "1"));
+        const char *speed = getenv("PORT_OPTION_GAME_SPEED");
+        const char *rivals = getenv("PORT_OPTION_AI_FULL_POWER_BAR");
+        const char *unlock = getenv("PORT_OPTION_UNLOCK_ALL_CONTENT");
+        ss_port_cheats_set(power && !strcmp(power, "1"), speed ? atoi(speed) : 100, rivals && !strcmp(rivals, "1"), unlock && !strcmp(unlock, "1"));
         void_log("[fps] mode=%d%s", port_fps_target(), port_fps_target() > 30 ? "" :
                  port_fps_scheduler_active() ? "-host" : "-stock");
+    }
+    /* Output mode changes only on a full application start. */
+    {
+        const char *option = getenv("PORT_OPTION_AUDIO_OUTPUT");
+        char path[1100], value[32];
+        snprintf(value, sizeof value, "%s", option ? option : "stereo");
+        snprintf(path, sizeof path, "%s/audio-output", data_dir);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            if (fgets(value, sizeof value, f)) value[strcspn(value, "\r\n")] = 0;
+            fclose(f);
+        }
+        if (strcmp(value, "stereo") && strcmp(value, "surround") && strcmp(value, "legacy"))
+            snprintf(value, sizeof value, "stereo");
+        setenv("SS_AUDIO_OUTPUT", value, 1);
+        setenv("SS_FMOD_STEREO", !strcmp(value, "legacy") ? "1" : "0", 1);
+        void_log("[ss-audio] output=%s restart-required=1", value);
+        if (!strcmp(value, "legacy"))
+            void_log("[ss-audio] legacy VoiceDSP width risk: 008A5610 -> 008A86E0 writes six positions; mixer width=2; not observed out-of-bounds");
     }
     /* Audio profile is a word rather than a decimal diagnostic. */
     {
@@ -1047,8 +1201,8 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeStart(JNIEnv
             }
         }
     }
-    void_log("[ss-audio] defaults native-dsp=%s stereo=%s disable=%s",
-        getenv("SS_FMOD_NATIVE_DSP"), getenv("SS_FMOD_STEREO"),
+    void_log("[ss-audio] defaults native-dsp=%s output=%s disable=%s",
+        getenv("SS_FMOD_NATIVE_DSP"), getenv("SS_AUDIO_OUTPUT"),
         getenv("SS_FMOD_NATIVE_DSP_DISABLE"));
     const char *renderer = getenv("PORT_RENDERER");
     if (!renderer || !*renderer) renderer = getenv("PORT_OPTION_RENDERER");
@@ -2371,4 +2525,13 @@ __attribute__((weak)) void crashday_ui_draw_begin(uint32_t widget) { (void)widge
 __attribute__((weak)) void crashday_ui_draw_end(void) {}
 __attribute__((weak)) float crashday_ui_text_begin(unsigned kind) { (void)kind; return 1; }
 __attribute__((weak)) void crashday_ui_text_end(float scale) { (void)scale; }
+#endif
+
+#ifdef CRASHDAY_ANDROID_APP
+JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativePictureOption(JNIEnv *env, jclass type, jint index, jint value)
+{
+    (void)env; (void)type;
+    extern void ss_boa_set(unsigned, int);
+    ss_boa_set((unsigned)index, value);
+}
 #endif

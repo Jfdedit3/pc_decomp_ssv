@@ -6,7 +6,17 @@
 
 /* 0 GLES, 1 Vulkan (vendor, Turnip or PanVK), -1 rejected. */
 int cdr_renderer_kind(void);
+/* Owner's decision of 2026-12-23: the package offers OpenGL ES only. The Vulkan sources stay; build_android.py --vulkan
+ * (-DSS_VULKAN_RENDERER=1, and the mode back in port.json) compiles them in and offers them again. Without it the answer
+ * is a constant, so the compiler drops every Vulkan branch and nothing refers to cdr_vk*.c. */
+#ifndef SS_VULKAN_RENDERER
+#define SS_VULKAN_RENDERER 0
+#endif
+#if SS_VULKAN_RENDERER
 int cdr_renderer_is_vulkan(void);
+#else
+static inline int cdr_renderer_is_vulkan(void) { return 0; }
+#endif
 /* 0 system ICD, 1 Turnip, 2 PanVK. Honors CRASHDAY_VULKAN_DRIVER when set. */
 int cdr_vulkan_driver_kind(void);
 /* Always 0. A stock or mod session never loads DXVK. */

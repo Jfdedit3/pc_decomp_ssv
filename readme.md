@@ -3,7 +3,7 @@
 The PC version of Split/Second: Velocity on Android ARM64 through static x86 recompilation, with native
 touch controls, a Direct3D 9 to OpenGL ES renderer and native AAudio sound.
 
-**Current version: 0.1-dev.** This is an experimental port for sideloading. The original program and its
+**Current version: 0.2-dev.** This is an experimental port for sideloading. The original program and its
 middleware are translated from x86 to C ahead of time and compiled with the Android NDK. A local Win32
 compatibility host runs the original menus, races, power plays, sound and saves.
 
@@ -29,13 +29,15 @@ Language support depends on the files in your copy.
 
 - Two touch layouts. *Immersive* has no buttons: gas is automatic, a touch brakes, and you steer by tilting
   the phone or with the edges of the screen, with adjustable brake help before corners. *Classic* has movable
-  buttons and a stick, arrows, a steering wheel or tilt.
+  buttons and a stick, arrows, a steering wheel or tilt. You can adjust the size and opacity of each
+  button, tap the brake while steering to drift, and double-tap the accelerator to hold it down.
 - Gamepads with vibration. In split screen the gamepad drives player 2 and touch drives player 1.
 - Frame rate limit from 30 (as in the original) to 60, four quality levels, automatic or fixed 3D resolution,
-  adjustable field of view and picture shape.
+  adjustable field of view, FXAA, sharpening and individual settings for shadows, motion blur and camera shake.
+- Stereo sound by default, optional 5.1 output on supported devices and a legacy stereo mode.
 - Game files from a folder or a ZIP archive. A stored (uncompressed) ZIP can be played without unpacking.
-- LAN races between Android devices.
-- Options to skip the intro movies, install a 100% save, keep the power bars full or change the race speed.
+- LAN races between Android devices. Experimental online play through back-on-air is off by default.
+- Offline cheats for power bars, race speed and unlocking content without replacing your save.
 
 ## Requirements
 
@@ -43,8 +45,8 @@ Language support depends on the files in your copy.
 - OpenGL ES 3.x
 - About 8.5 GB of free storage for the game data with the Quarry add-on
 
-Measured on Medium, the default quality: a Pixel 10a holds about 60 FPS; a warm Redmi Note 8 Pro averages
-24-28 FPS.
+Earlier tests on Medium recorded about 60 FPS on a Pixel 10a and an average of 24-28 FPS on a warm
+Redmi Note 8 Pro. Performance on a new build needs a fresh measurement.
 
 ## Install
 
@@ -70,26 +72,40 @@ python tools/make_game_data_zip.py --help
 
 ## Build
 
-The build scripts are written for Windows. They were used with:
+The OpenGL ES build uses the following Windows toolchain.
 
-| Tool | Version |
+| Tool | Version or use |
 | --- | --- |
-| Python | 3.13 |
+| Python | 3.13 (64-bit) |
 | Android NDK | 30.0.16248370 |
 | Android SDK platform / build-tools | `android-37.2` / 37.0.0 |
-| JDK | 24 |
-| Git | any current version (it also applies the patches) |
+| JDK | 24 (24.0.1 in the script default) |
+| Git | For submodules, exports and patches |
+| Windows HLSL compiler | `d3dcompiler_47.dll` for boot shaders |
 
 ```powershell
 git clone --recurse-submodules https://github.com/phys-winner/pc_decomp_ssv
 cd pc_decomp_ssv
-python -m pip install -r requirements.txt
 ```
+
+Use an activated Python 3.13 virtual environment for the remaining commands. Keep its `python` first
+on `PATH` because the packager starts Python subprocesses by name. Check where the imports resolve
+in isolated mode, which excludes the user site and `PYTHONPATH`.
+
+```powershell
+python -m pip install -r requirements.txt
+python -I -B -c "import capstone, pefile, psutil; print(capstone.__file__, pefile.__file__, psutil.__file__)"
+```
+
+Keep assertions enabled (unset `PYTHONOPTIMIZE`, omit `-O`). Set `ANDROID_SDK_ROOT` to the SDK root
+and `JAVA_HOME` to the JDK root. Unset conflicting `ANDROID_NDK_HOME` and `ANDROID_NDK_ROOT` overrides.
+The native build honors `ANDROID_NDK_HOME`, while packaging uses `ndk/30.0.16248370` under the SDK.
 
 ### Dependencies
 
-External code comes from git submodules at pinned commits. The submodules stay unmodified:
-`tools/third_party.py` exports them to `build/third_party` and applies the changes from `patches/` there.
+The build checks pinned Git submodules. `tools/third_party.py` exports MojoShader and pcrecomp to
+`build/third_party` and applies the patches there. `tools/fsr_shaders.py` reads the pinned FSR headers
+directly from Git.
 
 | Submodule | Used for | Patch |
 | --- | --- | --- |
@@ -101,37 +117,58 @@ The launcher has no repository of its own. Its source is included in `android/la
 
 ### Local inputs
 
-**A fresh clone cannot build a playable APK by itself.** These inputs contain original program code or data
-and are therefore not published:
+**A fresh clone cannot build a playable APK by itself.** Keep these local inputs out of Git.
 
 | Input | Content |
 | --- | --- |
 | `original/dump/SplitSecond.port.exe` | Prepared program image. This repository has no tool that produces it. |
-| `original/modules/*.dll` | `fmodex.dll`, `fmod_event.dll`, `binkw32.dll`, `d3dx9_42.dll` of the game |
-| `config/boot-shaders/*.req` | Shader requests recorded from the game; optional |
+| `original/modules/*.dll` | `fmodex.dll`, `fmod_event.dll` and `binkw32.dll` |
+| `config/boot-shaders/*.req` | All 39 recorded boot shader requests for the current game build |
 | `android/host/program_pack.bin` | GPU programs prepared before a race, made by `tools/program_pack/generate.py` |
 | `android/host/cdr_shader_library.inc` | Converted game shaders, made by `tools/build_shaderlib.py` |
-| `android/host/cdr_vk_boot.inc` | Converted game shaders for Vulkan, made by `tools/build_vk_boot_shaders.py` |
 | `android/host/ss_havok_mopp.h` | Translated Havok collision routine with a faster cache. This repository has no tool that produces it. |
-| `build/debug.keystore` | Your own signing key (alias `androiddebugkey`, password `android`) |
+| `build/debug.keystore` | Existing private key for default signing. Restore the original key for compatible updates. Never regenerate or commit it. |
 
-`config/modules.json` pins the size and SHA-256 of the program image and the DLLs. The lifter refuses other files.
+`config/modules.json` pins the sizes and SHA-256 hashes of the images. The stock build uses native
+D3DX9 and skips `d3dx9_42.dll`. The lifter can warn and skip a missing file. Stop if any of the four
+required inputs is missing or mismatched. Keep the default gameplay profile
+`config/splitsecond-race-v2.profdata` paired with `config/splitsecond-race-v2-profile.json`.
+
+### Offline program pack refresh
+
+After changes to the shader texts, refresh the existing pack before compiling the library.
+This requires the private bytecode cache from `tools/program_pack/generate.py` in `build/gfx-pack`
+(`vs_<key>.bin` and `ps_<key>.bin`, with 16 lowercase hex digits per key), the prepared
+`build/third_party/mojoshader` tree and Visual Studio 2022 Build Tools with x64 C++ and the Windows SDK.
+Check the `VCVARS` path to `vcvars64.bat` in `generate.py`. A pack alone cannot recreate the cache.
+
+`tools/program_pack/refresh.py` takes `--work` pointing to that cache. Specify a separate `--output`
+to protect the input pack. Missing stages normally stop the refresh. Use `--keep-unavailable` only
+for a verified set of unavailable records. Check the exact keys, order, groups, attributes and shader
+texts before accepting a refreshed pack. Verify runtime shader behavior independently.
 
 ### Steps
 
-```powershell
-python tools/lift_splitsecond.py
-python tools/build_android.py --shared --parallel-guest-build --jobs 4
-python -X utf8 -B tools/build_apk.py
-```
+Run from the repository root. Full builds and packaging require independent approval of the source and
+build procedure. Stop on any failed check. Keep sources, generated files and shader inputs fixed
+between compilation and packaging.
 
-1. The lifter writes C code to `generated/`.
-2. The second step compiles it with the host to `build/parallel-guest/libsplitsecond.so`.
-3. The last step builds the launcher, packages and signs `build/splitsecond.apk`.
+1. Run `python tools/lift_splitsecond.py`. Check that `generated/modules.inc`, the reports and
+   `generated/input/` cover all four images from this lift.
+2. Run `python tools/build_android.py --shared --parallel-guest-build --jobs 4`. Keep the fresh
+   `build/parallel-guest/libsplitsecond.so`, its `libsplitsecond.json` receipt and the matching
+   `patched/` sources together. The packager checks the library, source and compiled source hashes.
+3. Run `python -X utf8 -B tools/build_apk.py` only with the verified library and existing signing key.
+   The packager calls `tools/build_boot_shaders.py` and copies every `.bin` in `build/boot-shaders/`.
+   Require exactly 39 outputs with stems matching the 39 requests and hashes matching `receipt.json`.
+   A nonempty directory alone can hide missing or stale shaders.
+4. Check `build/splitsecond.json` for `"stub": false` and the matching build ID. If the library is missing,
+   the script packages a launcher stub. Do not launch it. Keep the unstripped library, symbols and receipts
+   for each build. Signing `build/splitsecond.apk` does not verify gameplay.
 
-Unset `ANDROID_NDK_HOME` and `ANDROID_NDK_ROOT` if they point to another NDK version. Set `ANDROID_SDK_ROOT`
-and `JAVA_HOME` if the tools are not in their default folders. Without the native library, `build_apk.py`
-packages a stub: its launcher opens, but the game does not run.
+For a new lift, run a separate image audit with `--image-audit` on the native build and `--full-images`
+on packaging. Preserve each variant before building the next. Check the audit logs with
+`python tools/pack_images.py --audit LOG` before accepting reduced images.
 
 ## Repository layout
 
@@ -148,11 +185,15 @@ packages a stub: its launcher opens, but the game does not run.
 
 ## License
 
+Experimental online play is ported from [back-on-air](https://github.com/xenophobentx/back-on-air) by xenophobentx (MIT). It is off by default.
+
 Project-authored code and documentation are licensed under the **GNU General Public License, version 3 or
 (at your option) any later version** (`GPL-3.0-or-later`); see [`LICENSE`](LICENSE). It is a strong copyleft
 license: if you distribute a modified version, you must provide its source under the same terms.
 
 Third-party components keep their own licenses; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+The smooth slow motion and the graphics fixes and options are adapted from
+[back-on-air](https://github.com/xenophobentx/back-on-air) by xenophobentx (MIT). See THIRD_PARTY_NOTICES.md.
 The GPL does not cover Split/Second, its middleware, its resources or code translated from the original
 binaries. A built APK contains translated program code and prepared program images; the rights to them remain
 with their holders.

@@ -17,7 +17,7 @@ def adapt(text):
     extern int ss_fmod_recursive_mono_finite(const void *, double);
     extern void ss_fmod_recursive_mono_sample(void *, double, float, void *, void *, void *, void *, void *);
     const int _ss_native_dsp = ss_fmod_native_dsp_enabled(0x100573D7u);''')
-            start = text.index('    { double _v = fp_pop();', text.index('/* 0x1005741B:'))
+            start = text.rfind('\n', 0, text.index('/* 0x1005741F:')) + 1
             end = text.index('    RECOMP_BACKEDGE();', text.index('/* 0x100574D8:', start))
             original = text[start:end]
             text = text[:start] + '''    if (_ss_native_dsp) {
@@ -133,12 +133,12 @@ def adapt(text):
     extern int ss_fmod_finite_buffer(const void *, size_t, float);
     uint32_t _ss_ni=MEM32(esp+12), _ss_no=MEM32(esp+16), _ss_n=MEM32(esp+20);
     int _ss_domain=_ss_native_dsp && _ss_ni>0 && _ss_ni<=16 && _ss_no>0 && _ss_no<=16 && _ss_n<=16384;
-    uint32_t _ss_src=MEM32(esp+4),_ss_dst=MEM32(esp+8);
+    uint32_t _ss_src=MEM32(esp+8),_ss_dst=MEM32(esp+4);
     if(!_ss_native_dsp || !_ss_src || !_ss_dst || !ecx) {
         if(_ss_dsp_stats)ss_fmod_dsp_note(0x1004F180u,0xFFFFFFFFu,4,_ss_n);
         RECOMP_REGS_OUT();ss_fmod_lifted_1004F180();return;
     }
-    uint64_t _ss_isz=(uint64_t)_ss_n*_ss_ni*4,_ss_osz=(uint64_t)_ss_n*_ss_no*4;
+    uint64_t _ss_isz=(uint64_t)_ss_n*_ss_no*4,_ss_osz=(uint64_t)_ss_n*_ss_ni*4;
     if((uint64_t)_ss_dst<(uint64_t)_ss_src+_ss_isz && (uint64_t)_ss_src<(uint64_t)_ss_dst+_ss_osz &&
        (_ss_src!=_ss_dst || _ss_ni!=_ss_no || MEM16(ecx+0xF0)))_ss_domain=0;
     if(_ss_domain) _ss_domain=ss_fmod_finite_buffer((void*)ADDR(_ss_src),_ss_isz/4,1e10f) &&
@@ -237,6 +237,12 @@ MPEG_PROLOGUE = """void sub_{va:08X}(void) {{
 MPEG_RETURN = "if (_ss_dsp_stats) ss_fmod_dsp_note(0x{va:08X}u, 0u, 1, 1); _flag_k = FK_TEST; _flag_a = 0; _flag_b = 0; _cf = 0; RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); return;"
 
 MPEG_BODIES = {
+    # cdecl(pcm16, floats, samples, destination stride, source stride, scale).
+    0x10051CD0: """        extern int ss_fmod_pcm16_block(void *, const void *);
+        if (ss_fmod_pcm16_block((void *)ADDR(0), (const void *)ADDR(esp))) {
+            esp += 4; %(ret)s
+        }
+""",
     # thiscall(out, bands, channels, stride), ret 0x10: one slot of every channel.
     0x10081F65: """        extern int ss_fmod_mpeg_slot(const void *, const void *const *, void *, void *, const void *, const void *, uint32_t, uint32_t, void *);
         uint32_t _st_ = MEM32(ecx + 0x104), _out = MEM32(esp + 4), _bands = MEM32(esp + 8);
@@ -328,7 +334,12 @@ MPEG_BODIES = {
         }
 """,
     # thiscall(in, out, frames, channels, unused), ret 0x14: parametric EQ (not MPEG, same method).
-    0x1005B108: """        extern int ss_fmod_param_eq(void *, const void *, void *, uint32_t, uint32_t, void *);
+    0x1005B108: """        extern int ss_fmod_eq6_block(void *, const float *, float *, uint32_t, uint32_t, float *);
+        if (MEM32(esp + 4) && ss_fmod_eq6_block((void *)ADDR(ecx), (const float *)ADDR(MEM32(esp + 4)),
+                (float *)ADDR(MEM32(esp + 8)), MEM32(esp + 12), MEM32(esp + 16), (float *)ADDR(0x100EF3F8))) {
+            eax = 0; esp += 24; %(ret)s
+        }
+        extern int ss_fmod_param_eq(void *, const void *, void *, uint32_t, uint32_t, void *);
         if (MEM32(esp + 4) && ss_fmod_param_eq((void *)ADDR(ecx), (void *)ADDR(MEM32(esp + 4)), (void *)ADDR(MEM32(esp + 8)),
                                                MEM32(esp + 12), MEM32(esp + 16), (void *)ADDR(0x100EF3F8))) {
             eax = 0; esp += 24; %(ret)s
@@ -401,10 +412,27 @@ BIQUAD_BLOCK = """    extern int ss_fmod_biquad_stereo_block(void *, const float
 """
 
 
+MATRIX6_NOTE = '    if(_ss_dsp_stats)ss_fmod_dsp_note(0x1004F180u,0x80000000u|(MEM32(esp+12)),1,MEM32(esp+20));\n'
+MATRIX6_BLOCK = """    extern int ss_fmod_matrix6_block(void *, uint32_t, const void *);
+    if (ss_fmod_matrix6_block((void *)ADDR(0), ecx, (const void *)ADDR(esp))) {
+        eax = 0; esp += 24;
+        _flag_k = FK_TEST; _flag_a = 0; _flag_b = 0; _cf = 0;
+        RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); return;
+    }
+"""
+
+RECURSIVE6_NOTE = '    if(_ss_dsp_stats)ss_fmod_dsp_note(0x100573D7u,0x80000000u|(MEM32(esp+16)),1,MEM32(esp+12));\n'
+RECURSIVE6_BLOCK = """    extern int ss_fmod_recursive6_block(void *, const float *, float *, uint32_t, uint32_t, float *);
+    if (ss_fmod_recursive6_block((void *)ADDR(ecx), (const float *)ADDR(MEM32(esp+4)), (float *)ADDR(MEM32(esp+8)),
+            MEM32(esp+12), MEM32(esp+16), (float *)ADDR(0x100EEEB4))) {
+        eax = 0; esp += 20; RECOMP_REGS_OUT(); return;
+    }
+"""
+
 def adapt_blocks(text):
     """Whole-block kernels in front of the per-sample ones (reverb, stereo biquad), and the CRT memset."""
     import re
-    for note, block in ((REVERB_NOTE, REVERB_BLOCK), (BIQUAD_NOTE, BIQUAD_BLOCK)):
+    for note, block in ((REVERB_NOTE, REVERB_BLOCK), (BIQUAD_NOTE, BIQUAD_BLOCK), (MATRIX6_NOTE, MATRIX6_BLOCK), (RECURSIVE6_NOTE, RECURSIVE6_BLOCK)):
         if note in text:
             text = text.replace(note, note + block, 1)
     match = re.search(r'^void sub_100A09A0\(void\) \{.*?(?=^(?:static .*)?void s\w+\(void\) \{|\Z)', text, re.S | re.M)

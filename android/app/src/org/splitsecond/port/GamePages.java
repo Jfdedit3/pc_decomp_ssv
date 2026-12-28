@@ -26,12 +26,19 @@ final class GamePages {
             "Tendrá efecto al volver a iniciar el juego."},
         OPEN_TEXT = {"Open", "Открыть", "Öffnen", "Otwórz", "Ouvrir", "Apri", "Abrir"},
         APPLY = {"Apply", "Применить", "Übernehmen", "Zastosuj", "Appliquer", "Applica", "Aplicar"},
-        EXTRAS_NAME = {"Extras", "Дополнительно", "Extras", "Dodatki", "Extras", "Extra", "Extras"},
+        EXTRAS_NAME = {"Cheats", "Читы", "Cheats", "Kody", "Triches", "Trucchi", "Trucos"},
         KEYS_NAME = {"Keys", "Клавиши", "Tasten", "Klawisze", "Touches", "Tasti", "Teclas"},
         KEYS_TITLE = {"Keys of a keyboard or gamepad", "Клавиши клавиатуры и геймпада", "Tasten von Tastatur und Gamepad", "Klawisze klawiatury i pada",
             "Touches du clavier et de la manette", "Tasti di tastiera e gamepad", "Teclas del teclado y del mando"},
         DONE = {"Done", "Готово", "Fertig", "Gotowe", "Terminé", "Fatto", "Hecho"},
         RESTART_NAME = {"Restart", "Перезапуск", "Neustart", "Restart", "Redémarrer", "Riavvia", "Reiniciar"},
+        ONLINE_UNREACHABLE = {"The online server could not be reached. Check the connection and server name, then select ONLINE again.",
+            "Не удалось связаться с сервером. Проверьте соединение и имя сервера, затем снова выберите ONLINE.",
+            "Der Online-Server ist nicht erreichbar. Verbindung und Servernamen prüfen und ONLINE erneut wählen.",
+            "Serwer online jest nieosiągalny. Sprawdź połączenie i nazwę serwera, potem wybierz ONLINE ponownie.",
+            "Le serveur est injoignable. Vérifiez la connexion et le nom du serveur, puis choisissez à nouveau ONLINE.",
+            "Il server non è raggiungibile. Controlla la connessione e il nome del server, poi seleziona di nuovo ONLINE.",
+            "No se pudo contactar con el servidor. Comprueba la conexión y el nombre del servidor y elige ONLINE otra vez."},
         RESTART_TITLE = {"Restart the game to use the new settings", "Перезапустить игру, чтобы применить новое", "Spiel neu starten und Neues übernehmen",
             "Uruchom grę ponownie z nowymi ustawieniami", "Relancer le jeu avec les nouveaux réglages", "Riavvia il gioco con le nuove impostazioni",
             "Reiniciar el juego con los nuevos ajustes"};
@@ -43,6 +50,7 @@ final class GamePages {
     private final List<PortOptions.Row> rows = new ArrayList<>(); /* null: a row of the page itself */
     private final List<String> keys = new ArrayList<>();
     private final Map<String, String> atStart = new HashMap<>();
+    private boolean calibrationShown;
     private long calibrated; /* the time of the last calibration while its row says "Done" */
 
     /** `language`: the one the game runs in; its fonts have no other letters. */
@@ -68,31 +76,40 @@ final class GamePages {
         for (String s : new String[] {name, title, hint, value}) out.add(big(s));
     }
     private void add(List<String> out, int page, PortOptions.Row row) {
-        int type = "bool".equals(row.type) ? BOOL : "action".equals(row.type) ? ACTION : VALUE;
+        int type = "bool".equals(row.type) ? BOOL : ("action".equals(row.type) || "text".equals(row.type)) ? ACTION : VALUE;
         String hint = row.hint(actions.raw(row));
         if (!row.live && type != ACTION) hint = hint.isEmpty() ? say(LATER) : hint + " " + say(LATER);
-        String value = type == ACTION ? say(!"tilt_calibrate".equals(row.key) ? OPEN_TEXT : calibrated != 0 ? DONE : APPLY) : type == BOOL ? "" : actions.shown(row);
+        String value = type == ACTION ? say(!"tilt_calibrate".equals(row.key) ? OPEN_TEXT : calibrated != 0 && activity.drivingControls.tiltCalibrationSucceeded() ? DONE : APPLY) : type == BOOL ? "" : actions.shown(row);
         add(out, page, type, actions.position(row), actions.count(row), row.key, row.section, row.shortTitle, row.title, hint, value, row);
     }
     /** Everything the host draws. Called after each change; the host redraws the open page. */
     void push() {
         List<String> out = new ArrayList<>();
         rows.clear(); keys.clear();
-        out.add(big(section("controls"))); out.add(big(say(TITLE))); out.add(big(section("extras"))); out.add(big(say(ABOUT)));
+        out.add(big(section("controls"))); out.add(big(say(TITLE))); out.add(big(section("cheats"))); out.add(big(say(ABOUT)));
         boolean restart = false;
         for (String[] section : PortOptions.sections(activity, language)) for (PortOptions.Row row : PortOptions.rows(activity, section[0], language)) {
             if (!actions.wanted(row)) continue;
             if (atStart.containsKey(row.key) && !atStart.get(row.key).equals(actions.raw(row))) restart = true;
             if ("control_layout".equals(row.key)) add(out, PORT, row);   /* the owner looks for it on both pages */
-            add(out, "controls".equals(section[0]) ? CONTROLS : "extras".equals(section[0]) ? EXTRAS : PORT, row);
+            add(out, "controls".equals(section[0]) ? CONTROLS : "cheats".equals(section[0]) ? EXTRAS : PORT, row);
         }
         add(out, CONTROLS, ACTION, 0, 0, "game_keys", "controls", say(KEYS_NAME), say(KEYS_TITLE), "", say(OPEN_TEXT), null);
-        add(out, PORT, ACTION, 0, 0, "extras", "extras", say(EXTRAS_NAME), section("extras"), "", say(OPEN_TEXT), null);
+        add(out, PORT, ACTION, 0, 0, "extras", "extras", say(EXTRAS_NAME), section("cheats"), "", say(OPEN_TEXT), null);
         if (restart) add(out, PORT, ACTION, 0, 0, "restart", "game", say(RESTART_NAME), say(RESTART_TITLE), "", say(APPLY), null);
         GameActivity.nativeUiPages(out.toArray(new String[0]));
     }
     void poll() {
+        int onlineNotice = GameActivity.nativeOnlineNotice();
+        if (onlineNotice != 0) {
+            for (PortOptions.Row option : PortOptions.rows(activity, "online", language))
+                if ("online".equals(option.key)) new android.app.AlertDialog.Builder(activity)
+                    .setTitle(option.title).setMessage(onlineNotice == 2 ? say(ONLINE_UNREACHABLE) : option.hint).setPositiveButton(android.R.string.ok, null).show();
+        }
+
         boolean changed = false;
+        boolean success = activity.drivingControls.tiltCalibrationSucceeded();
+        if (success != calibrationShown) { calibrationShown = success; if (success) calibrated = android.os.SystemClock.uptimeMillis(); changed = true; }
         if (calibrated != 0 && android.os.SystemClock.uptimeMillis() - calibrated > 2000) { calibrated = 0; changed = true; }
         for (int event; (event = GameActivity.nativeUiPageEvent()) != 0; ) {
             int op = event >>> 28, at = event >> 16 & 0xFFF, value = event & 0xFFFF;
@@ -104,7 +121,7 @@ final class GamePages {
             else if (op == SET) actions.moveTo(row, value);
             else if ("range".equals(row.type)) actions.moveTo(row, actions.position(row) + (value != 0 ? 1 : -1));
             else actions.change(row, value != 0 ? 1 : -1);
-            android.util.Log.i("SplitSecond", "[pages] " + row.key + " = " + actions.raw(row));
+            android.util.Log.i("SplitSecond", "[pages] " + row.key + " = " + (row.key.startsWith("online") ? "<private>" : actions.raw(row)));
             changed = true;
         }
         if (changed) push();

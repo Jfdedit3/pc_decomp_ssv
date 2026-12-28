@@ -60,3 +60,7 @@ JNIEXPORT jlong JNICALL Java_org_splitsecond_port_GameActivity_nativeUiFrame(JNI
 JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeTextEditorClose(JNIEnv *env, jobject self) { __android_log_print(ANDROID_LOG_INFO, "SplitSecond", "stub: nativeTextEditorClose"); }
 JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeCancelInput(JNIEnv *env, jobject self) { __android_log_print(ANDROID_LOG_INFO, "SplitSecond", "stub: nativeCancelInput"); }
 JNIEXPORT jbyteArray JNICALL Java_org_splitsecond_port_SplitSecondTextureBackend_nativeConvert(JNIEnv *env, jobject self, jbyteArray data, jint format) { __android_log_print(ANDROID_LOG_INFO, "SplitSecond", "stub: nativeConvert"); return 0; }
+
+JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeCheats(JNIEnv *env, jclass type, jboolean power, jint speed, jboolean rivals, jboolean unlock) { (void)env; (void)type; (void)power; (void)speed; (void)rivals; (void)unlock; }
+
+JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeClose(JNIEnv *env, jclass type, jboolean immediate) { (void)env; (void)type; (void)immediate; }

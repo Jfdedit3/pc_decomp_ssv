@@ -2,6 +2,9 @@
  * not BioShock's older 0x90-byte description. Original DSP/mixer stays lifted. */
 #include "host.h"
 #include "ss_audio.h"
+#include "ss_fmod_downmix.h"
+#include <time.h>
+#include <math.h>
 #include <string.h>
 #include <stdatomic.h>
 #include <unistd.h>
@@ -11,7 +14,10 @@
 #define FIFO 32768u
 static _Atomic uint32_t lead_frames = 9600u;
 _Static_assert(FIFO > 28800u + 2048u, "ring must hold lead plus one expanded producer block");
-static int16_t pcm[FIFO * 2];
+/* Each frame holds the fold-down followed by FL FR FC LFE BL BR.
+ * Both versions stay queued so route changes need no producer reset. */
+#define RING_CHANNELS 8u
+static int16_t pcm[FIFO * RING_CHANNELS];
 static _Atomic uint64_t written, played;
 static uint32_t recovery_frames;
 static uint32_t state, channels, scratch;
@@ -21,6 +27,9 @@ static uint64_t errors;
 static uint32_t producer_block = SS_AUDIO_BLOCK;
 static _Atomic uint64_t short_frames, short_callbacks;
 static uint64_t produced_blocks;
+static struct ss_fmod_limiter fold_limiter;
+static float folded[SS_FMOD_LIMIT_FRAMES * 2], gains[SS_FMOD_LIMIT_FRAMES];
+_Static_assert(SS_AUDIO_BLOCK <= SS_FMOD_LIMIT_FRAMES, "limiter must hold a producer block");
 
 /* Immutable after first use; the launcher imports the files-dir override. */
 static pthread_once_t profile_once = PTHREAD_ONCE_INIT;
@@ -79,15 +88,19 @@ uint32_t ss_audio_software_channels(uint32_t requested)
  * FMOD's state+4 readfrommixer callback is installed by SystemI before init. */
 /* Advisory only: lifecycle can change before the worker gets the machine.
  * Do not read guest pointers here. The authoritative checks remain below. */
-int ss_fmod_needs_produce(void)
+int ss_fmod_needs_produce(uint32_t *ahead)
 {
+    *ahead = 0;
     if (!atomic_load_explicit(&running, memory_order_acquire) ||
         !atomic_load_explicit(&ready, memory_order_acquire)) return 0;
     uint64_t publish = atomic_load_explicit(&written, memory_order_acquire);
     uint64_t consumed = atomic_load_explicit(&played, memory_order_acquire);
     /* A concurrent consume/reset can make this snapshot inconsistent; unsigned
      * underflow just defers the advisory retry to the next 2 ms poll. */
-    return publish - consumed < atomic_load_explicit(&lead_frames, memory_order_relaxed);
+    uint64_t level = publish - consumed;
+    uint32_t lead = atomic_load_explicit(&lead_frames, memory_order_relaxed);
+    if (level >= lead && level < FIFO) *ahead = (uint32_t)(level - lead);
+    return level < lead;
 }
 
 int ss_fmod_produce(void)
@@ -100,7 +113,10 @@ int ss_fmod_produce(void)
     uint64_t shorts = atomic_load_explicit(&short_frames, memory_order_relaxed);
     uint64_t underflows = atomic_load_explicit(&short_callbacks, memory_order_relaxed);
     static int profile = -1;
-    static uint64_t report_at, report_blocks, report_shorts, report_underflows;
+    static uint64_t report_at, report_blocks, report_shorts, report_underflows, cpu_ns;
+    static uint64_t limited, deep, measured_frames, rails;
+    static double square_sum;
+    static float fold_peak, output_peak, lfe_peak;
     if (profile < 0) { const char *s = getenv("SS_FRAME_LOG"); profile = s && !strcmp(s, "1"); }
     if (profile) {
         uint64_t now = void_monotonic_ns();
@@ -110,6 +126,12 @@ int ss_fmod_produce(void)
                 producer_block, (produced_blocks-report_blocks)*1e9/(now-report_at),
                 (unsigned long long)level, (unsigned long long)(shorts-report_shorts),
                 (unsigned long long)(underflows-report_underflows));
+            void_log("[ss-audio] mixer cpu_ms_per_s=%.3f fold_peak=%.5f output_peak=%.5f lfe_peak=%.5f limited=%llu deep=%llu frames=%llu rms=%.6f upstream_rails=%llu",
+                cpu_ns * 1e3 / (now-report_at), fold_peak / 32768.f, output_peak / 32768.f,
+                lfe_peak / 32768.f, (unsigned long long)limited, (unsigned long long)deep,
+                (unsigned long long)measured_frames, measured_frames ? sqrt(square_sum / (2.0 * measured_frames)) / 32768.0 : 0.0,
+                (unsigned long long)rails);
+            cpu_ns=0; fold_peak=output_peak=lfe_peak=0; limited=deep=measured_frames=rails=0; square_sum=0;
             report_at=now; report_blocks=produced_blocks; report_shorts=shorts; report_underflows=underflows;
         }
     }
@@ -118,34 +140,76 @@ int ss_fmod_produce(void)
     atomic_store(&producing, 1);
     uint32_t args[3] = {state, scratch, producer_block};
     uint32_t reader = MEM32(state + 4);
+    struct timespec cpu_start, cpu_end;
+    if (profile) clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_start);
     if (!reader || void_call_guest(reader, 3, args, 1)) {
         memset(GPTR(scratch), 0, producer_block * channels * 2);
         if (++errors <= 4) void_log("[ss-audio] FMOD readfrommixer failed");
     }
-    const int16_t *src = GPTR(scratch);
+    int16_t *src = GPTR(scratch);
+    const char *test = getenv("SS_AUDIO_CHANNEL_TEST");
+    if (test && !strcmp(test, "1")) {
+        static uint64_t test_frames;
+        static unsigned last_channel = 99;
+        static const char *const labels[] = {"FL", "FR", "FC", "LFE", "BL", "BR"};
+        for (unsigned i = 0; i < producer_block; ++i, ++test_frames) {
+            unsigned channel = (unsigned)(test_frames / mixer_rate % channels);
+            if (channel != last_channel) {
+                void_log("[ss-audio] channel-test channel=%u name=%s", channel, channel < 6 ? labels[channel] : "extra");
+                last_channel = channel;
+            }
+            for (unsigned c = 0; c < channels; ++c)
+                src[i * channels + c] = c == channel ? (int16_t)(3276.f * sinf(6.28318530718f * (channel == 3 ? 80.f : 440.f) * (test_frames % mixer_rate) / mixer_rate)) : 0;
+        }
+    }
     /* Single producer: fill only unpublished slots, then publish with release ordering. 
      * lead_frames + maximum expanded block < FIFO; readable PCM cannot overlap.
      * Stop/close wait for producing before resetting indices or freeing scratch. */
     unsigned repeat = SS_AUDIO_RATE / mixer_rate;
+    if (channels > 2) {
+        for (unsigned i = 0; i < producer_block; ++i) {
+            ss_fmod_fold_stereo(src + i * channels, channels, &folded[2*i], &folded[2*i+1]);
+            if (profile) {
+                float peak = fmaxf(fabsf(folded[2*i]), fabsf(folded[2*i+1]));
+                if (peak > fold_peak) fold_peak = peak;
+            }
+        }
+        ss_fmod_limiter_block_gains(&fold_limiter, folded, producer_block, mixer_rate, gains);
+        if (profile) { limited += fold_limiter.limited; deep += fold_limiter.deep; }
+    }
     for (unsigned i = 0; i < producer_block; ++i) {
-        float l = src[i * channels], r = channels > 1 ? src[i * channels + 1] : l;
-        if (channels > 2) { l += .7071f * src[i * channels + 2]; r += .7071f * src[i * channels + 2]; }
-        for (unsigned c = 4; c + 1 < channels; c += 2) {
-            l += .7071f * src[i * channels + c]; r += .7071f * src[i * channels + c + 1];
+        float l, r;
+        if (channels > 2) { l = folded[2*i]; r = folded[2*i+1]; }
+        else ss_fmod_fold_stereo(src + i * channels, channels, &l, &r);
+        int16_t left = (int16_t)l, right = (int16_t)r;
+        if (profile) {
+            square_sum += (double)l * l + (double)r * r; ++measured_frames;
+            for (unsigned c = 0; c < channels; ++c) rails += src[i * channels + c] == 32767 || src[i * channels + c] == -32768;
+            float peak = fmaxf(fabsf(l), fabsf(r));
+            if (channels <= 2 && peak > fold_peak) fold_peak = peak;
+            peak = fmaxf(fabsf((float)left), fabsf((float)right));
+            if (peak > output_peak) output_peak = peak;
+            if (channels > 3 && fabsf((float)src[i * channels + 3]) > lfe_peak)
+                lfe_peak = fabsf((float)src[i * channels + 3]);
         }
-        int16_t left = l > 32767 ? 32767 : l < -32768 ? -32768 : (int16_t)l;
-        int16_t right = r > 32767 ? 32767 : r < -32768 ? -32768 : (int16_t)r;
         /* Causal linear 2x interpolation. History survives block boundaries. */
-        unsigned at = (unsigned)(publish % FIFO) * 2;
+        int16_t values[RING_CHANNELS] = {left, right, 0};
+        for (unsigned c = 0; c < 6 && c < channels; ++c)
+            values[c+2] = channels > 2 ? (int16_t)(src[i * channels + c] * gains[i]) : (c ? right : left);
+        unsigned at = (unsigned)(publish % FIFO) * RING_CHANNELS;
         if (repeat == 2) {
-            unsigned prev = (unsigned)((publish + FIFO - 1) % FIFO) * 2;
-            pcm[at] = publish ? ((int32_t)pcm[prev] + left) / 2 : left;
-            pcm[at+1] = publish ? ((int32_t)pcm[prev+1] + right) / 2 : right;
+            unsigned prev = (unsigned)((publish + FIFO - 1) % FIFO) * RING_CHANNELS;
+            for (unsigned c = 0; c < RING_CHANNELS; ++c)
+                pcm[at+c] = publish ? ((int32_t)pcm[prev+c] + values[c]) / 2 : values[c];
             ++publish;
-            at = (unsigned)(publish % FIFO) * 2;
+            at = (unsigned)(publish % FIFO) * RING_CHANNELS;
         }
-        pcm[at] = left; pcm[at+1] = right;
+        for (unsigned c = 0; c < RING_CHANNELS; ++c) pcm[at+c] = values[c];
         ++publish;
+    }
+    if (profile) {
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_end);
+        cpu_ns += (uint64_t)((cpu_end.tv_sec-cpu_start.tv_sec)*1000000000ll + cpu_end.tv_nsec-cpu_start.tv_nsec);
     }
     atomic_store_explicit(&written, publish, memory_order_release);
     atomic_store(&producing, 0);
@@ -153,7 +217,7 @@ int ss_fmod_produce(void)
 }
 
 /* Native callback, ss_audio_mutex held. No guest calls. */
-void ss_fmod_mix(int32_t *out, uint32_t frames)
+void ss_fmod_mix(int32_t *out, uint32_t frames, uint32_t output_channels)
 {
     uint64_t read = atomic_load_explicit(&played, memory_order_relaxed);
     uint64_t level = atomic_load_explicit(&written, memory_order_acquire) - read;
@@ -161,7 +225,7 @@ void ss_fmod_mix(int32_t *out, uint32_t frames)
     atomic_fetch_add_explicit(&short_frames, frames - n, memory_order_relaxed);
     if (n < frames) atomic_fetch_add_explicit(&short_callbacks, 1, memory_order_relaxed);
     for (uint32_t i = 0; i < n; ++i) {
-        unsigned at = (unsigned)((read + i) % FIFO) * 2;
+        unsigned at = (unsigned)((read + i) % FIFO) * RING_CHANNELS + (output_channels == 6 ? 2 : 0);
         /* Fade the final 5 ms already queued before exhaustion, and the first
          * 5 ms after recovery. Empty frames remain empty and counted above. */
         uint32_t gain = level-i-1 < 240u ? (uint32_t)(level-i-1) : 240u;
@@ -169,8 +233,8 @@ void ss_fmod_mix(int32_t *out, uint32_t frames)
             uint32_t rise = 240u - recovery_frames--;
             if (rise < gain) gain = rise;
         }
-        out[2*i] += (int32_t)pcm[at] * (int32_t)gain / 240;
-        out[2*i+1] += (int32_t)pcm[at+1] * (int32_t)gain / 240;
+        for (unsigned c = 0; c < output_channels; ++c)
+            out[output_channels*i+c] += (int32_t)pcm[at+c] * (int32_t)gain / 240;
     }
     if (level <= frames) recovery_frames = 240u;
     atomic_store_explicit(&played, read + n, memory_order_release);
@@ -204,6 +268,7 @@ static void init(void)
     if (!scratch) scratch = void_galloc(producer_block * 8 * 2);
     if (!scratch) { g_eax = 44; g_esp += 52; return; }
     state = s; channels = count; errors = 0;
+    ss_fmod_limiter_reset(&fold_limiter);
     MEM32(rate) = mixer_rate; MEM32(format) = 2;
     pthread_mutex_lock(&ss_audio_mutex); written = played = 0; recovery_frames = 0; pthread_mutex_unlock(&ss_audio_mutex);
     atomic_store_explicit(&ready, 1, memory_order_release);
@@ -229,6 +294,7 @@ static void close_output(void)
     stop_producer();
     atomic_store_explicit(&ready, 0, memory_order_release);
     state = 0;
+    ss_fmod_limiter_reset(&fold_limiter);
     pthread_mutex_lock(&ss_audio_mutex); written = played = 0; recovery_frames = 0; pthread_mutex_unlock(&ss_audio_mutex);
     if (scratch) { void_gfree(scratch); scratch = 0; }
     g_eax = 0; g_esp += 8;

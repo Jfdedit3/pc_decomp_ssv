@@ -214,7 +214,13 @@ uint32_t ss_scene_front(int height)
 /* 00A07190: the graph of the logos (0), of a race (1) or of the menus (2) is about to be made. */
 void ss_scene_graph(uint32_t kind)
 {
-    if (graph == 1) race_over(scene_lines);
+    extern void d3d_shader_retry_scene(void);
+    d3d_shader_retry_scene();
+    if (graph == 1) {
+        extern void d3d_palette_race_end(void);
+        d3d_palette_race_end();
+        race_over(scene_lines);
+    }
     split_race = kind == 1 && MEM32(0xD621A4u) == 2; /* players on this screen */
     if (graph && kind) set_scene();
     graph = kind;

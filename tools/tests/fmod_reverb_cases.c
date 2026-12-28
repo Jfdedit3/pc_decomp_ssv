@@ -8,8 +8,11 @@ static int inplace;
 static float sample_rate=48000.0f,wet_gain=0.5f;
 static unsigned long long native_hits[256],entry_calls,native_calls,exceptional_hits;
 static uint64_t yield_hash;
+static unsigned yield_count;
+static int trace_yield;
 #ifdef SS_DSP_TEST_YIELD
 void ss_reverb_test_yield(void){
+    ++yield_count;
     const uint32_t gp[]={eax,ebx,ecx,edx,esp,ebp,esi,edi};
     for(unsigned i=0;i<8;++i)yield_hash=(yield_hash^gp[i])*UINT64_C(0x100000001B3);
     double values[8];int64_t shadows[8];fmod_snapshot_fp(values,shadows);
@@ -17,6 +20,12 @@ void ss_reverb_test_yield(void){
     yield_hash=(yield_hash^fmod_physical_top())*UINT64_C(0x100000001B3);
     yield_hash=(yield_hash^g_fpu_tw)*UINT64_C(0x100000001B3);
     yield_hash=(yield_hash^g_fpu_sw)*UINT64_C(0x100000001B3);
+    if(trace_yield){
+        printf("%s yield=%u hash=%llX tags=%04X top=%u sw=%04X",trace_phase,yield_count,(unsigned long long)yield_hash,g_fpu_tw,fmod_physical_top(),g_fpu_sw);
+        for(unsigned i=0;i<8;i++)printf(" r%u=%08X",i,gp[i]);
+        for(unsigned i=0;i<8;i++)printf(" fp%u=%.17g/%lld",i,values[i],(long long)shadows[i]);
+        puts("");
+    }
 }
 #endif
 uint64_t ss_fmod_dsp_test_clock(void){return 1;}
@@ -40,7 +49,7 @@ static void reset(unsigned channels,unsigned frames,unsigned mask){
     }
     reset_fp();seed_fp();_fp_top=0;fp_push(1.234567890123);
     eax=0xAA;ebx=0xBB;ecx=0x20000;edx=0xDD;esp=0xF0000;ebp=0xEE;esi=0x11;edi=0x22;
-    backedges=0;yield_hash=0;_fpu_cmp=1;_fpu_cw=0x37F;
+    backedges=0;yield_hash=0;yield_count=0;_fpu_cmp=1;_fpu_cw=0x37F;
     MEM32(esp)=0xDEAD0000;MEM32(esp+4)=0x40000;MEM32(esp+8)=inplace?0x40000:0x50000;
     MEM32(esp+12)=channels;MEM32(esp+16)=frames;putf(esp+20,sample_rate);
     putf(esp+24,wet_gain);MEM32(esp+28)=mask;
@@ -98,17 +107,21 @@ static void fixture(unsigned k,unsigned channels,unsigned frames){
 }
 static void snapshot(uint32_t *r){uint32_t v[]={eax,ebx,ecx,edx,esp,ebp,esi,edi,flags[0],flags[1],flags[2],flags[3],backedges,fmod_physical_top(),g_fpu_tw,g_fpu_sw,_fpu_cmp};memcpy(r,v,sizeof v);}
 static int compare_call(unsigned k,unsigned channels,unsigned frames,unsigned mask,int eligible){
+    const char *trace=getenv("SS_FMOD_TEST_TRACE_YIELD");trace_yield=trace && k==(unsigned)strtoul(trace,NULL,10);
+    trace_phase="lifted";
     reset(channels,frames,mask);native_original();
     uint32_t want[17],got[17];double fp[8],actual_fp[8];int64_t shadow[8],actual_shadow[8];snapshot(want);
     memcpy(expected,memory,sizeof memory);fmod_snapshot_fp(fp,shadow);
     uint64_t want_yield=yield_hash;
+    unsigned want_count=yield_count;
     unsigned long long before=native_calls;
+    trace_phase="adapted";
     reset(channels,frames,mask);sub_1006C4AC();snapshot(got);fmod_snapshot_fp(actual_fp,actual_shadow);
-    if(memcmp(expected,memory,sizeof memory)||memcmp(want,got,sizeof want)||memcmp(fp,actual_fp,sizeof fp)||memcmp(shadow,actual_shadow,sizeof shadow)||want_yield!=yield_hash){
+    if(memcmp(expected,memory,sizeof memory)||memcmp(want,got,sizeof want)||memcmp(fp,actual_fp,sizeof fp)||memcmp(shadow,actual_shadow,sizeof shadow)||want_yield!=yield_hash||want_count!=yield_count){
         unsigned a=0;while(a<sizeof memory&&expected[a]==memory[a])++a;
         printf("FAIL Reverb k=%u ch=%u frames=%u mask=%X mem=%X regs=%d fp=%d shadow=%d\n",k,channels,frames,mask,a,memcmp(want,got,sizeof want),memcmp(fp,actual_fp,sizeof fp),memcmp(shadow,actual_shadow,sizeof shadow));
         if(a<sizeof memory)printf("words expected=%08X got=%08X\n",*(uint32_t*)(expected+(a&~3u)),*(uint32_t*)(memory+(a&~3u)));
-        if(want_yield!=yield_hash)printf("yield trace expected=%llX got=%llX\n",(unsigned long long)want_yield,(unsigned long long)yield_hash);
+        if(want_yield!=yield_hash)printf("yield trace expected=%llX got=%llX count=%u/%u\n",(unsigned long long)want_yield,(unsigned long long)yield_hash,want_count,yield_count);
         return 0;
     }
     if(eligible>=0 && native_calls-before!=(unsigned)eligible){

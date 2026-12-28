@@ -3,17 +3,19 @@ package org.splitsecond.port;
 import android.view.MotionEvent;
 
 /** Touch in the menus. The first finger goes unchanged to the host, which hit-tests the game's own screens
- *  (host/ss_ui_touch.c): a tap selects and opens what lies under it, a swipe moves lists, pages and cars.
+ *  (host/ss_ui_touch.c): a tap focuses an item, a tap on the focus opens it, and swipes only move focus.
  *  Keys (Back, films before the menus) stay pulses of the virtual pad and keyboard. */
 final class TouchMenuController {
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3, BACK = 4;
     // Tagged packets use the existing JNI seam; input.c owns poll/Present acknowledgement.
     private static final int MENU_PULSE = 0x40000000, MENU_CANCEL = 0x20000000;
     private static final float SLOP_DP = 16;
+    // MOVE/UP carry the pixel test before normalization can round a boundary tap outwards.
+    private static final int CLASSIFIED = 16, OUTSIDE = 32;
     private final GameActivity activity;
     private boolean driving, paused;
     private int nativeScene = -1, pointer = -1;
-    private float downX, downY;
+    private float downX, downY, slop;
     private boolean moved;
     private final boolean[] heldKeys = new boolean[256];
 
@@ -38,8 +40,16 @@ final class TouchMenuController {
     void heldKey(int vk, boolean down) { heldKeys[vk] = down; GameActivity.nativeKey(vk, down); }
 
     boolean menuLayout() { return !(driving && !paused && !awaitingRaceStart()); }
+    private void sample(int action, float x, float y, long time) {
+        boolean outside = Math.hypot(x - downX, y - downY) > slop;
+        moved |= outside;
+        GameActivity.nativeUiTouch(action | CLASSIFIED | (outside ? OUTSIDE : 0),
+                activity.pointerX(x), activity.pointerY(y), (int) time);
+    }
     private void forward(int action, MotionEvent e, int index) {
-        GameActivity.nativeUiTouch(action, activity.pointerX(e.getX(index)), activity.pointerY(e.getY(index)), (int) e.getEventTime());
+        if (action == DOWN) {
+            GameActivity.nativeUiTouch(DOWN, activity.pointerX(downX), activity.pointerY(downY), (int) e.getEventTime());
+        } else sample(action, e.getX(index), e.getY(index), e.getEventTime());
     }
     boolean handleMotion(MotionEvent e) {
         int action = e.getActionMasked();
@@ -47,14 +57,28 @@ final class TouchMenuController {
         if (!menuLayout()) return false;
         if (action == MotionEvent.ACTION_DOWN) {
             pointer = e.getPointerId(0); downX = e.getX(0); downY = e.getY(0); moved = false;
+            slop = SLOP_DP * activity.getResources().getDisplayMetrics().density;
+            // Action 5 carries distances. Native applies the same letterbox scale as the finger coordinates.
+            GameActivity.nativeUiTouch(5, activity.pointerX(slop), activity.pointerY(slop), (int) e.getEventTime());
             forward(DOWN, e, 0);
             return true;
         }
-        int index = pointer < 0 ? -1 : e.findPointerIndex(pointer);
-        if (index < 0) return true;
-        if (Math.hypot(e.getX(index) - downX, e.getY(index) - downY) > SLOP_DP * activity.getResources().getDisplayMetrics().density) moved = true;
+        if (pointer < 0) return true;
+        int index = e.findPointerIndex(pointer);
+        if (index < 0 || action == MotionEvent.ACTION_POINTER_DOWN ||
+                action == MotionEvent.ACTION_POINTER_UP || e.getPointerCount() != 1) {
+            // A second finger or a lost pointer cancels the gesture. Never promote its UP to a tap.
+            pointer = -1;
+            GameActivity.nativeUiTouch(CANCEL, 0, 0, 0);
+            return true;
+        }
+        // Android may deliver the entire excursion and return in one batched MOVE.
+        for (int i = 0; i < e.getHistorySize(); ++i) {
+            float x = e.getHistoricalX(index, i), y = e.getHistoricalY(index, i);
+            sample(MOVE, x, y, e.getHistoricalEventTime(i));
+        }
         if (action == MotionEvent.ACTION_MOVE) forward(MOVE, e, index);
-        else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP && e.getActionIndex() == index) {
+        else if (action == MotionEvent.ACTION_UP) {
             forward(UP, e, index);
             pointer = -1;
             // The films before the menus and "Press Enter to start" read the key itself, not the menu buttons.

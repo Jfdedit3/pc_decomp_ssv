@@ -19,6 +19,11 @@ RECORD = struct.Struct('<QQIIIIIiI16s16sI')
 HEAD = re.compile(rb'SSPROG1\norder (\d+)\nframe (\d+)\nvs ([0-9a-f]+)\nps ([0-9a-f]+)\nmask ([0-9a-f]+)\nalpha (-?\d+)\nsrgb ([0-9a-f]+)\nattr (\d+)\n')
 
 
+def packable(record):
+    # The render thread dumps the exact request separately. Bit 22 is its runtime-only flat retry.
+    return not (record['srgb'] & (1 << 22))
+
+
 def read_dump(path):
     data = path.read_bytes()
     m = HEAD.match(data)
@@ -89,6 +94,8 @@ def main():
     for d in a.dumps:
         for f in sorted(d.glob('*.txt')):
             order, frame, r = read_dump(f)
+            if not packable(r):
+                continue
             seen = found.setdefault(key(r), [0, frame, order, r])
             seen[0] += 1; seen[1:3] = min(seen[1:3], [frame, order])
     records = [r for n, frame, order, r in sorted(found.values(), key=lambda s: (-s[0], s[1], s[2]))]
@@ -98,7 +105,7 @@ def main():
     for d in a.predicted:
         for f in sorted(d.glob('*.txt')):
             r = read_dump(f)[2]
-            if key(r) not in found:
+            if packable(r) and key(r) not in found:
                 guess[key(r)] = r
     variants = collections.Counter((r['vs_key'], r['ps_key']) for r in [*records, *guess.values()])
     for r in guess.values():
@@ -106,7 +113,7 @@ def main():
     records += sorted(guess.values(), key=lambda r: (r['group'], r['vs_key'], r['ps_key'], r['srgb']))
     print('groups', dict(collections.Counter(r['group'] for r in records)))
     if a.keep:
-        records += [r for r in read_pack(a.keep) if key(r) not in found and key(r) not in guess]
+        records += [r for r in read_pack(a.keep) if packable(r) and key(r) not in found and key(r) not in guess]
     write_pack(records, a.output)
 
 

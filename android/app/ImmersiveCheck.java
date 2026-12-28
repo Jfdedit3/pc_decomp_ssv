@@ -189,6 +189,62 @@ final class ImmersiveCheck {
         t.sample(0, 0, 0, 7000); near(t.angle(), 0, .01f, "free fall is ignored");
     }
 
+    static void tiltRecovery() {
+        for (int step : new int[] {5, 10, 20, 60}) for (int pitch : new int[] {0, 45, 90}) {
+            for (boolean classic : new boolean[] {false, true}) {
+                TiltSteering t = new TiltSteering();
+                hold(t, 65, pitch, 0, 500);
+                t.restart();
+                near(classic ? t.classicSteer(17, 0) : t.steer(17, 0), 0, 0, "resume gates both layouts");
+                for (long now = 1000; now <= 1600; now += step) at(t, 0, pitch, now);
+                near(classic ? t.classicSteer(17, 0) : t.steer(17, 0), 0, .001f, "resume discards bad neutral");
+                t.calibrate(2000);
+                for (long now = 2000; now < 2500; now += step) {
+                    at(t, 12, pitch, now);
+                    is(t.calibrationResult() == 0, "calibration needs half a second");
+                    near(classic ? t.classicSteer(17, 0) : t.steer(17, 0), 0, 0, "calibration suppresses steering");
+                }
+                at(t, 12, pitch, 2520);
+                is(t.calibrationResult() == 1, "stable calibration succeeds in both layouts");
+                near(classic ? t.classicSteer(17, 0) : t.steer(17, 0), 0, .001f, "calibration changes active neutral");
+                t.calibrate(3000);
+                for (long now = 3000; now <= 5520; now += step)
+                    at(t, ((now / step) % 2 == 0 ? -25 : 25), pitch == 90 ? 45 : pitch, now);
+                is(t.calibrationResult() == -1, "moving phone cannot complete calibration");
+                t.restart(); hold(t, 0, pitch, 6000, 6500);
+                near(t.angle(), 0, .001f, "noise failure can recover at pause");
+            }
+            TiltSteering t = new TiltSteering();
+            for (long now = 1000; now <= 1600; now += step) t.accelerometer(0, 0, 9.81f, 0, now);
+            for (long now = 1600 + step; now <= 2200; now += step) t.accelerometer(0, -1.7f, 9.66f, 0, now);
+            near(t.angle(), 10, .15f, "time filter at " + step + " ms");
+            t.calibrate(3000);
+            for (long now = 3000; now <= 5520; now += step)
+                t.accelerometer(0, (now / step) % 2 == 0 ? 3 : -3, 9.81f, 0, now);
+            is(t.calibrationResult() == -1, "raw accelerometer motion is not hidden by smoothing at " + step + " ms");
+            near(t.steer(17, 0), 0, 0, "failed calibration stays gated");
+        }
+        for (boolean accelerometer : new boolean[] {false, true}) {
+            TiltSteering t = new TiltSteering();
+            for (long now = 1000; now <= 1600; now += 20) {
+                if (accelerometer) t.accelerometer(1, 9.81f, 0, 0, now); else t.sensor(1, 9.81f, 0, 0, now);
+            }
+            if (accelerometer) t.accelerometer(3, 9.81f, 0, 0, 1600); else t.sensor(3, 9.81f, 0, 0, 1600);
+            is(t.settling(), "same instant 90 to 270 starts a new neutral");
+            near(t.steer(17, 0), 0, 0, "flip cannot saturate immersive steering");
+            near(t.classicSteer(17, 0), 0, 0, "flip cannot saturate classic steering");
+            for (long now = 1620; now <= 2100; now += 20) {
+                if (accelerometer) t.accelerometer(3, 9.81f, 0, 0, now); else t.sensor(3, 9.81f, 0, 0, now);
+            }
+            near(t.angle(), 0, .001f, "flipped neutral");
+        }
+        TiltSteering t = new TiltSteering(); hold(t, 0, 0, 0, 500);
+        hold(t, 70, 0, 520, 4000);
+        is(t.needsCalibrationHint() && !t.needsCalibrationHint(), "implausible mean pose hints once");
+        near(t.angle(), 70, .01f, "implausible pose never recenters during driving");
+        t.restart(); hold(t, 70, 0, 4020, 4600); near(t.angle(), 0, .01f, "next pause recenters");
+    }
+
     static void hints() {
         Map<String, Integer> disk = new HashMap<>();
         RaceHints.Store store = new RaceHints.Store() {
@@ -208,7 +264,7 @@ final class ImmersiveCheck {
     }
 
     public static void main(String[] args) {
-        zones(); corners(); power(); tilt(); hints();
+        zones(); corners(); power(); tilt(); tiltRecovery(); hints();
         System.out.println("immersive layout: " + checks + " checks passed");
     }
 }

@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <android/api-level.h>
 #include <sys/system_properties.h>
 #endif
 
@@ -255,8 +256,16 @@ VOID_HIDDEN struct recomp_cpu void_cpu_global = {
     .c_fpu_cw = 0x027F, .c_fpu_tw = 0xFFFF, .c_mxcsr = 0x1F80, .c_fpu_cmp = 1,
     .c_fp_round_mask = ~0ull, .c_fp_store_mask = ~0ull, .c_fp_sp = VOID_CPU_X87_SLOTS / 2,
 };
-#elif !defined(__aarch64__)
-__thread struct recomp_cpu *void_cpu_tls;
+#elif defined(__aarch64__)
+VOID_HIDDEN __attribute__((used)) uint64_t void_cpu_tls_offset = 16;
+__attribute__((constructor(101))) static void cpu_tls_model_init(void)
+{
+#ifdef __ANDROID__
+    if (android_get_device_api_level() < 29) void_cpu_tls_offset = 64;
+#endif
+}
+#else
+__thread VOID_HIDDEN struct recomp_cpu *void_cpu_tls;
 #endif
 void void_cpu_init(struct recomp_cpu *c)
 {
@@ -991,9 +1000,8 @@ static pthread_mutex_t host_mutex = PTHREAD_MUTEX_INITIALIZER;
 #define HOST_FREE() ((void)pthread_mutex_unlock(&host_mutex))
 #endif
 #if SS_PARALLEL_GUEST_BUILD && defined(__aarch64__)
-/* Every import thunk reads and writes this several times and emulated TLS costs a call each time. A guest thread keeps
- * it right behind its CPU struct (void_thread.host_state, threads.c), found with one register read; a thread without
- * a CPU struct uses the TLS copy. bind/unbind move it when a thread gets or gives up its CPU struct. */
+/* Guest host state follows the CPU struct; native threads use the TLS copy.
+ * Native services may enter before any guest bind; an empty slot uses host TLS. */
 struct void_host_state { uint32_t depth; const char *site; };
 static __thread struct void_host_state host_state_tls;
 /* Out of line: the compiler takes the address of a TLS variable early, so `cpu ? ... : &host_state_tls` called the
@@ -1613,6 +1621,9 @@ static atomic_int dumping;
 void void_dump_state(const char *why)
 {
     void_log("[void] ===== state dump: %s =====", why ? why : "");
+#if defined(VOID_CPU_TLS)
+    if (!void_cpu()) { void_log("[void] no guest CPU bound to this thread"); return; }
+#endif
     void_log("[void] cur=%08X EAX=%08X ECX=%08X EDX=%08X EBX=%08X ESP=%08X EBP=%08X ESI=%08X EDI=%08X FS=%08X",
         g_cur_func, g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi, g_fs_base);
     void_log("[void] x87 top=%d cw=%04X st0=%g st1=%g flags k=%u a=%08X b=%08X cf=%u",
@@ -1767,9 +1778,14 @@ static struct sigaction previous_actions[NSIG];
 static volatile sig_atomic_t crash_marker = -1;
 
 void void_note_first_present(void) { port_crash_marker_present(crash_marker); }
+void void_note_clean_exit(void) { port_crash_marker_clean(crash_marker); }
 
 static void on_signal(int signo, siginfo_t *info, void *context)
 {
+#ifdef SS_IMAGE_AUDIT
+    extern int void_image_audit_fault(uintptr_t fault, void *context);
+    if (signo == SIGSEGV && void_image_audit_fault((uintptr_t)info->si_addr, context)) return;
+#endif
     int saved_errno = errno;
     sig_atomic_t previous_log_signal = log_signal_enter();
     port_crash_marker_signal(crash_marker, signo);

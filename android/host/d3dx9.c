@@ -1270,6 +1270,8 @@ WINAPI_EXPORT("d3dx9_42.dll", D3DXCreateCubeTextureFromFileInMemory, 4)
         D3DX_DEFAULT_, 0, 0, D3DPOOL_MANAGED, D3DX_DEFAULT_, D3DX_DEFAULT_, 0, ARG(3), 1);
 }
 
+#include "streak_rebuild.h"
+
 WINAPI_EXPORT("d3dx9_42.dll", D3DXCreateVolumeTextureFromFileInMemory, 4)
 {
     uint32_t address = ARG(1), size = ARG(2), out = ARG(3);
@@ -1290,6 +1292,18 @@ WINAPI_EXPORT("d3dx9_42.dll", D3DXCreateVolumeTextureFromFileInMemory, 4)
     d3d_texture *texture = d3d_texture_new_levels(g_d3d_device, D3DRTYPE_VOLUMETEXTURE,
         info.width, info.height, info.depth, info.mips, 0, info.format, D3DPOOL_MANAGED, info.mips);
     if (!texture) return D3DERR_INVALIDCALL;
+    /* back-on-air (xenophobentx, MIT): repair only the exact damaged PC streak volume. */
+    uint8_t *rebuilt = NULL;
+    const uint8_t *payload = (const uint8_t *)GPTR(address) + info.data_offset;
+    if (info.width == 256 && info.height == 256 && info.depth == 16 && info.mips == 1 &&
+        info.format == 0x31545844u && StreakHash(payload) == 0x2bf240b7u && StreakInterleaved(payload)) {
+        size_t k = 4u * kStreakSliceBytes;
+        while (k < 16u * kStreakSliceBytes && !payload[k]) ++k;
+        if (k == 16u * kStreakSliceBytes) {
+            rebuilt = malloc(16u * kStreakSliceBytes);
+            if (rebuilt) { StreakRebuild(payload, rebuilt); void_log("[boa] slipstream volume repaired"); }
+        }
+    }
     uint32_t offset = info.data_offset;
     for (uint32_t l = 0; l < texture->levels; ++l) {
         uint32_t w = info.width >> l, h = info.height >> l, d = info.depth >> l;
@@ -1297,10 +1311,11 @@ WINAPI_EXPORT("d3dx9_42.dll", D3DXCreateVolumeTextureFromFileInMemory, 4)
         if (!h) h = 1;
         if (!d) d = 1;
         uint32_t bytes = level_bytes(format, w, h) * d;
-        d3d_texture_upload_level(texture, 0, l, (const uint8_t *)GPTR(address) + offset,
+        d3d_texture_upload_level(texture, 0, l, rebuilt ? rebuilt : (const uint8_t *)GPTR(address) + offset,
                                  d3d_format_pitch(format, w));
         offset += bytes;
     }
+    free(rebuilt);
     MEM32(out) = d3d_wrap_texture(texture);
     return D3D_OK;
 }

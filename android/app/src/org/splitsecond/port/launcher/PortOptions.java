@@ -58,9 +58,24 @@ public final class PortOptions {
     }
 
     private static final String[][] LANGUAGES = {{"english", "en"}, {"french", "fr"}, {"italian", "it"}, {"german", "de"},
-        {"spanish", "es"}, {"russian", "ru"}, {"polish", "pl"}};
+        {"spanish", "es"}, {"russian", "ru"}, {"polish", "pl"}, {"turkish", "tr"}, {"hungarian", "hu"}, {"brazilian", "pt"}};
 
     private PortOptions() { }
+
+    /** Both text dialogs and the native configuration use these limits. */
+    public static boolean validText(String key, String value) {
+        if ("online_name".equals(key))
+            return value.isEmpty() || value.length() <= 12 && value.matches("[A-Za-z0-9][A-Za-z0-9 ._-]*") && !value.endsWith(" ");
+        if ("online_server".equals(key))
+            return value.length() <= 253 && value.matches("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*");
+        return true;
+    }
+
+    /** The option hint in the launcher's chosen language. */
+    public static String launcherHint(Context context, String key) {
+        Spec.Option option = Spec.get(context).option(key);
+        return option == null ? "" : Texts.of(context, option.hint);
+    }
 
     /** The sections in order: {id, title}. */
     public static List<String[]> sections(Context context, String gameLanguage) {

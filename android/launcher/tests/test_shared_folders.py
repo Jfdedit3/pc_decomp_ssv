@@ -19,10 +19,12 @@ def check(root, folder):
         work = Path(temporary)
         source = (root / "android/src/port/launcher/Install.java").read_text(encoding="utf-8")
         methods = "\n".join(method(source, declaration) for declaration in (
-            "static String key(", "static List<File> legacyFolders(", "static boolean ambiguous(",
+            "static Spec.Part coupledBase(", "static void record(", "static String key(", "static List<File> legacyFolders(", "static boolean ambiguous(",
             "static File folder(", "static void choose(", "static File child(", "static List<String> missing(", "static String mount(",
             "static String relative(", "static boolean present(", "static boolean isLink(",
-            "static void createUserFolders(", "static void ensureUserFolders("))
+            "static void createUserFolders(", "static void ensureUserFolders(",
+            "static File defaultImportTarget(", "static boolean onlyAddons(",
+            "private static boolean onlyAddonFiles(", "static boolean wanted(", "static File target("))
         activity = (root / "android/src/port/launcher/LauncherActivity.java").read_text(encoding="utf-8")
         initialize = method(activity, "private void initialize(")
         worker = initialize[initialize.index("background(() -> {"):initialize.index("}, interrupted -> {")]
@@ -34,6 +36,7 @@ def check(root, folder):
             "android/content/Context.java": """package android.content;import java.io.File;
 public class Context {private final File files;public Context(File files){this.files=files;}public File getFilesDir(){return files;}}""",
             "port/launcher/State.java": (root / "android/src/port/launcher/State.java").read_text(encoding="utf-8"),
+            "port/launcher/Glob.java": (root / "android/src/port/launcher/Glob.java").read_text(encoding="utf-8"),
             "port/launcher/SharedFoldersCheck.java": """package port.launcher;
 import java.io.*;import java.util.*;import android.content.Context;
 class Work {static int warnings;static void warn(String text,Throwable error){warnings++;}}
@@ -44,6 +47,7 @@ class Spec {
     List<Distribution> distributions=new ArrayList<>();String downloadArchivePrefix="";File resolve(Context c,String path){return new File(path);}
 }
 class Install {
+    static final String NO_MEDIA=".nomedia";
     static boolean archiveAvailable(Context c,Spec.Distribution d,Spec.Part p,String source){return false;}
     static List<File> downloadArchives(File folder,String prefix){return Collections.emptyList();}
     static File sidecar(Context context,Spec.Distribution d,Spec.Part p){return new File(context.getFilesDir(),"sidecar");}
@@ -144,8 +148,42 @@ public class SharedFoldersCheck {
         Install.createUserFolders(game,Arrays.asList("Linked/new"));
         assert Work.warnings==warned+9&&!new File(outside,"new").exists();
         assert link.delete()&&outside.isDirectory();
+        Spec.Distribution racer=add(spec,"racer","","/default/racer");
+        Spec.Part base=racer.parts.get(0),quarry=new Spec.Part();
+        quarry.id="quarry";quarry.folder=base.folder;quarry.optional=true;quarry.required.add("quarry.dat");racer.parts.add(quarry);
+        Install.choose(c,racer,base,new File("/chosen/racing-copy"));
+        assert Install.folder(c,spec,racer,quarry).equals(Install.folder(c,spec,racer,base)):
+            "an unselected optional part in the same declared folder follows the base";
+        Install.choose(c,racer,quarry,new File("/chosen/quarry-copy"));
+        Install.choose(c,racer,base,new File("/chosen/another-racing-copy"));
+        assert Install.folder(c,spec,racer,quarry).equals(Install.folder(c,spec,racer,base)):
+            "changing the base drops a stale optional choice";
+        State.put(c,State.CHOICES,Install.key(racer,quarry)+".mount","old-quarry.zip");
+        Install.choose(c,racer,base,new File("/chosen/base-only"));
+        assert Install.mount(c,racer,quarry).isEmpty();
+        File combined=new File(args[0],"combined");assert combined.mkdir();
+        java.nio.file.Files.write(new File(combined,"quarry.dat").toPath(),new byte[]{1});
+        Install.choose(c,racer,base,combined);
+        assert Install.folder(c,spec,racer,quarry).equals(combined.getAbsoluteFile());
+        base.required.add("base.dat");
+        base.folder=quarry.folder=combined.getAbsolutePath();
+        assert Install.defaultImportTarget(c,spec,base).equals(combined.getAbsoluteFile()):
+            "the base archive joins Quarry in its chosen folder";
+        File unrelated=new File(combined,"unrelated.txt");java.nio.file.Files.write(unrelated.toPath(),new byte[]{2});
+        assert Install.defaultImportTarget(c,spec,base).equals(new File(combined.getParentFile(),"combined-2")):
+            "a mixed Quarry folder keeps a separate import target";
+        assert unrelated.isFile()&&new File(combined,"quarry.dat").isFile():"target selection preserves files";
+        File side=new File(args[0],"mounted-game");
+        Install.record(c,racer,base,side,"old-0.1-dev-game.zip");
+        Install.record(c,racer,quarry,side,"old-0.1-dev-game.zip");
+        assert Install.mount(c,racer,base).equals(Install.mount(c,racer,quarry));
+        Install.record(c,racer,quarry,new File(args[0],"mounted-quarry"),"quarry-only.zip");
+        assert Install.mount(c,racer,base).equals("old-0.1-dev-game.zip");
+        Install.choose(c,racer,base,new File("/chosen/base-after-mounted"));
+        assert Install.mount(c,racer,quarry).isEmpty();
         System.out.println("PASS shared folders: two logical roots, legacy ambiguity, same-path migration, choice from either edition, real persisted reload, no file moves or old setting loss");
         System.out.println("PASS user folders: both roots, case preservation, idempotence, access/mount/ambiguity guards, missing game, occupied file and real link containment");
+        System.out.println("PASS coupled optional folders: follow the chosen base until explicitly selected");
     }
 }
 """,

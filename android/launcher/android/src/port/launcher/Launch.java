@@ -124,6 +124,12 @@ public final class Launch {
         return p != null && !Install.mount(activity, distribution, p).isEmpty();
     }
 
+    public static boolean mounted(Context context, String distribution, String part) {
+        Spec.Distribution d = Spec.get(context).distribution(distribution);
+        Spec.Part p = d == null ? null : d.part(part);
+        return p != null && !Install.mount(context, d, p).isEmpty();
+    }
+
     /** What to tell the player when the archive a part is played from is gone or another one, else null. */
     public String archiveProblem() {
         return archiveUnavailable ? Texts.t(activity, Texts.ARCHIVE_UNAVAILABLE) : null;
@@ -250,7 +256,9 @@ public final class Launch {
         String mode = renderer();
         if (mode != null) set("PORT_RENDERER", mode);
         if (distribution.intro) set("PORT_SKIP_INTRO", skipIntro() ? "1" : "0");
+        java.util.List<String> partIds = new java.util.ArrayList<>();
         for (Spec.Part p : distribution.parts) {
+            partIds.add(p.id);
             File folder = Install.folder(activity, spec, distribution, p);
             set("PORT_PART_" + p.id.toUpperCase(Locale.ROOT), folder.getAbsolutePath());
             String mount = Install.mount(activity, distribution, p);
@@ -274,11 +282,14 @@ public final class Launch {
                 }
             }
         }
+        set("PORT_PART_IDS", String.join(",", partIds));
         for (Spec.Option o : spec.options(distribution.id))
             if (!o.store.startsWith("prefs:") && !"action".equals(o.type)) set("PORT_OPTION_" + o.key.toUpperCase(Locale.ROOT), option(o.key));
         if (spec.separateTextureCache) {
             File game = folder(distribution.parts.get(0).id);
-            set("PORT_TEXTURE_CACHE_ROOT", Install.textureCacheRoot(activity, spec, distribution, game).getAbsolutePath());
+            File cache = Install.textureCacheRoot(activity, spec, distribution, game);
+            cache = PortHooks.of(activity).textureCacheReadRoot(activity, distribution.id, game, cache);
+            set("PORT_TEXTURE_CACHE_ROOT", cache.getAbsolutePath());
         }
         /* Empty for the port's own Turnip driver: an earlier start's choice must not linger. */
         File turnip = VulkanDriver.TURNIP.chosen(activity);
@@ -405,6 +416,11 @@ public final class Launch {
     }
 
     /** The game ended: a clean exit opens the launcher in a fresh process state. */
+    /** Record a removed task without reopening the launcher or another task. */
+    public static boolean closed(Context context, String distribution) {
+        return State.put(context, State.launch(distribution), "exit", "0");
+    }
+
     public void exited(int code) {
         State.put(activity, State.launch(distribution.id), "exit", Integer.toString(code));
         if (code != 0) return;

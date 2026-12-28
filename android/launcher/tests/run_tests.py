@@ -42,6 +42,7 @@ import test_hyperos
 import test_renderer_failure
 import test_texture_selection
 import test_support
+import test_install_recovery
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -393,6 +394,7 @@ def main():
             ("group_ui", lambda: test_group_ui.check(ROOT, folder)),
             ("diagnostics", lambda: test_diagnostics.check(ROOT, folder)),
             ("shared_folders", lambda: test_shared_folders.check(ROOT, folder)),
+            ("install_recovery", lambda: test_install_recovery.check(ROOT, folder)),
             ("play_button", lambda: test_play_button.check(ROOT, folder)),
             ("launch_handoff", lambda: test_launch_handoff.check(ROOT, folder)),
             ("recents", lambda: test_recents.check(ROOT, folder)),

@@ -22,7 +22,7 @@ methods = '\n'.join(block(name) for name in (
     'private abstract class Control', 'private void load(Control',
     'private void saveDraft(', 'private void copyDraft(', 'private String key(',
     'private void changeDimension(', 'private void changeOpacity(', 'private void resetLayout(',
-    'private static float clamp('))
+    'private boolean automaticArrows(', 'private static float clamp('))
 fixture = r'''
 import java.util.*;
 public class EditorCheck {
@@ -46,7 +46,8 @@ public class EditorCheck {
         }
     }
     int width=1000,height=600,safeLeft,safeTop,safeRight,safeBottom,steeringMode,editedLayout=2;
-    static final int STEERING_TILT=2,NORMAL=0,DRIVING=2,EN_ALL=7;
+    static final int STEERING_TILT=2,NORMAL=0,DRIVING=2,EN_ALL=7,AUTO_ARROWS=2;
+    int controlLayout=1;
     static final String[] PREFIXES={"","a_","c_"}, ACTION_NAMES=new String[8];
     static final int[] ACTION_MASKS=new int[8];
     float opacity=.6f; boolean editing=true,floatingSteering=true;
@@ -90,6 +91,14 @@ public class EditorCheck {
         near(normal.alpha,.2f);near(normal.stretchX,1.5f);near(normal.stretchY,.5f);
         controls.clear();steeringMode=STEERING_TILT;tilt=add("a");near(tilt.stretchX,1.2f);near(tilt.alpha,.7f);
         selected=null;changeOpacity(-.1f);near(tilt.alpha,.6f);
+        // A customized classic profile cannot remove, move or rebind the auto layout's only brake.
+        steeringMode=0;editing=false;controlLayout=AUTO_ARROWS;
+        preferences.values.put("v2_c_lt_hidden",true);
+        preferences.values.put("v2_c_lt_binding",6);
+        preferences.values.put("v2_c_lt_x",.7f);
+        Round fixed=add("lt"); yes(!fixed.hidden() && fixed.binding==0 && !fixed.personalized);
+        controlLayout=1;
+        Round classic=add("lt"); yes(classic.hidden() && classic.binding==6 && classic.personalized);
         System.out.println("EditorCheck: passed (production methods, fake UI/preferences)");
     }
     public static void main(String[] args) { new EditorCheck().run(); }

@@ -370,6 +370,7 @@ public class FailureOfferCheck {
     boolean hasWindowFocus(){return focus;}
     boolean isFinishing(){return false;}
     boolean hyperOsTip(){return false;}
+    boolean firstArchiveOffer(){return false;}
     boolean autoLaunch(){++autoCalls;return false;}
     void playRequested(){++requestedCalls;}
     List<Renderers.Status> rendererStatuses(Spec.Distribution d){return new ArrayList<>();}

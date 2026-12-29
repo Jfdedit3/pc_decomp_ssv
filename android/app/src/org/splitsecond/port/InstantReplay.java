@@ -4,7 +4,7 @@ import android.view.MotionEvent;
 
 /** One finger can own the live replay prompt while other fingers continue driving. */
 final class InstantReplay {
-    static final int OFFER = 30, STATE = OFFER + 5;
+    static final int OFFER = ImmersiveTouch.OFFER;
     private int pointer = -1, token;
     private float startX, startY;
     private long startTime;

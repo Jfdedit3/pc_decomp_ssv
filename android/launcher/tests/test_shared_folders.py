@@ -41,8 +41,9 @@ public class Context {private final File files;public Context(File files){this.f
 import java.io.*;import java.util.*;import android.content.Context;
 class Work {static int warnings;static void warn(String text,Throwable error){warnings++;}}
 class Storage {static boolean access=true;static boolean own(Context c,File path){return false;}static boolean allFiles(Context c){return access;}}
+class Launch {static Spec.Part disabled;static boolean partEnabled(Context c,Spec.Part p){return p!=disabled;}}
 class Spec {
-    static class Part {String id="game",folder,folderGroup="",fallbackFolder="";Object title="game";boolean fixed,optional;Map<String,Long> sizes=new LinkedHashMap<>();List<String> required=new ArrayList<>();Map<String,Object> userFolders=new LinkedHashMap<>();}
+    static class Part {String id="game",folder,folderGroup="",fallbackFolder="";Object title="game",firstArchiveOffer;boolean fixed,optional;Map<String,Long> sizes=new LinkedHashMap<>();List<String> required=new ArrayList<>();Map<String,Object> userFolders=new LinkedHashMap<>();}
     static class Distribution {String id;List<Part> parts=new ArrayList<>();}
     List<Distribution> distributions=new ArrayList<>();String downloadArchivePrefix="";File resolve(Context c,String path){return new File(path);}
 }
@@ -65,11 +66,13 @@ class TestLauncher extends Context {
     final FileStatus installed=new FileStatus();
     final Hooks hooks=new Hooks();
     static final class Hooks {
-        String installationProblem(Context context,String edition,String part,File folder){return null;}
+        String conflictingPart;
+        String installationProblem(Context context,String edition,String part,File folder){return part.equals(conflictingPart)?part:null;}
     }
     List<String> extraMissing(Spec.Distribution d,Spec.Part p){return new ArrayList<>();}
     File downloadsFolder(){return new File(".");}
     String summary(Spec.Distribution d){inspectFiles(installed);return missingSummary(d);}
+    String conflict(){FileStatus result=new FileStatus();inspectFiles(result);return result.conflict;}
 """ + messages + """
 }
 public class SharedFoldersCheck {
@@ -165,6 +168,11 @@ public class SharedFoldersCheck {
         java.nio.file.Files.write(new File(combined,"quarry.dat").toPath(),new byte[]{1});
         Install.choose(c,racer,base,combined);
         assert Install.folder(c,spec,racer,quarry).equals(combined.getAbsoluteFile());
+        TestLauncher scan=new TestLauncher(new File(args[0]),spec);
+        scan.hooks.conflictingPart=quarry.id;Launch.disabled=quarry;
+        assert scan.conflict()==null : "disabled content must not block launch";
+        Launch.disabled=null;
+        assert quarry.id.equals(scan.conflict()) : "re-enabled content participates in the next check";
         base.required.add("base.dat");
         base.folder=quarry.folder=combined.getAbsolutePath();
         assert Install.defaultImportTarget(c,spec,base).equals(combined.getAbsoluteFile()):

@@ -31,7 +31,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class DrivingControls extends View implements SensorEventListener {
-    private static native boolean nativeLanSession();
     private static native void nativeInstantReplay(int token);
     private final InstantReplay replay = new InstantReplay();
     static final int STEERING_STICK = 0, STEERING_ARROWS = 1, STEERING_TILT = 2, STEERING_WHEEL = 3, STEERING_COUNT = 4;
@@ -64,12 +63,6 @@ final class DrivingControls extends View implements SensorEventListener {
     private final List<Control> controls = new ArrayList<>();
     private final SparseArray<Control> pointers = new SparseArray<>();
     private final SharedPreferences preferences;
-    private final SharedPreferences portPreferences;
-    private final RaceHints.Store installationHints;
-    private boolean brakeHelpInitialized;
-    private boolean helpOfferDismissed;
-    private boolean helpOfferDetached;
-    private android.app.AlertDialog helpOffer;
     private final float density;
     private final SensorManager sensors;
     private final Sensor gravity;
@@ -97,14 +90,15 @@ final class DrivingControls extends View implements SensorEventListener {
     static final int RACE_SPLIT = 16, RACE_SIDES = 32, RACE_TWO_PADS = 64, RACE_PAD_LATE = 128;
     private static final int HINT_FADE_MS = 600, HINT_NO_LIGHTS_MS = 25000, PULSE_MS = 120;
     private static final float HINT = .35f;
-    private final float[] powerIcons = new float[InstantReplay.STATE];
+    private final float[] powerIcons = new float[ImmersiveTouch.STATE];
     private int race = -1, powerReady, pulses;
     private long hintFrom, hintGo;
     private boolean hintLights, powerIconTap = true;
     private float hint;
 
     /* The immersive layout: no buttons, the gas is the port's, the screen has zones (ImmersiveTouch). */
-    static final int IMMERSIVE = 0, CLASSIC = 1, IMMERSIVE_TILT = 0, IMMERSIVE_EDGES = 1;
+    static final int IMMERSIVE = 0, CLASSIC = 1, AUTO_ARROWS = 2, LAYOUT_COUNT = 3;
+    static final int IMMERSIVE_TILT = 0, IMMERSIVE_EDGES = 1;
     private static final int ZONES_AFTER_GO_MS = 1500, ZONES_NO_LIGHTS_MS = 7000, MESSAGE_LONGER_MS = 2500, RESEND_MS = 500;
     private int controlLayout = IMMERSIVE, immersiveSteering = IMMERSIVE_TILT, brakeHelp;
     private boolean levelHorizon = true, padInUse, gameDrives, layoutChanged;
@@ -154,13 +148,7 @@ final class DrivingControls extends View implements SensorEventListener {
         zonesHint = new ImmersiveHint((GameActivity) context);
         zones.longPress = android.view.ViewConfiguration.getLongPressTimeout();
         preferences = context.getSharedPreferences(PREFS + preferencesSuffix, Context.MODE_PRIVATE);
-        portPreferences = context.getSharedPreferences("port" + preferencesSuffix, Context.MODE_PRIVATE);
         driftEnabled = "1".equals(org.splitsecond.port.launcher.PortOptions.value(context, "drift_tap"));
-        SharedPreferences installation = context.getSharedPreferences("corner_help_offer" + preferencesSuffix, Context.MODE_PRIVATE);
-        installationHints = new RaceHints.Store() {
-            @Override public int get(String key, int missing) { return installation.getInt(key, missing); }
-            @Override public void put(String key, int value) { installation.edit().putInt(key, value).apply(); }
-        };
         hints = new RaceHints(new RaceHints.Store() {
             @Override public int get(String key, int missing) { return preferences.getInt(key, missing); }
             @Override public void put(String key, int value) { preferences.edit().putInt(key, value).apply(); }
@@ -202,6 +190,9 @@ final class DrivingControls extends View implements SensorEventListener {
     /** The layout with zones instead of buttons. In a split screen player 1 keeps the buttons: half a screen has no room
      *  for a middle and two sides, and tilting would turn the picture of both. */
     private boolean immersive() { return controlLayout == IMMERSIVE && split == 0 && !editing; }
+    static int validLayout(int saved) { return saved >= 0 && saved < LAYOUT_COUNT ? saved : IMMERSIVE; }
+    private boolean automaticArrows() { return controlLayout == AUTO_ARROWS && !editing; }
+    private int steering() { return automaticArrows() ? STEERING_ARROWS : steeringMode; }
     private boolean edges() { return immersiveSteering == IMMERSIVE_EDGES || gravity == null; }
 
     /** changed: the player has chosen it now, so the zones are shown again in the next races. */
@@ -214,78 +205,10 @@ final class DrivingControls extends View implements SensorEventListener {
         updateHorizon();
     }
 
-    /** Read the saved value at startup; bridge the activity's old step callback to the displayed order. */
     void setBrakeHelp(int value) {
-        int chosen = brakeHelpInitialized ? CornerHelp.legacyStep(brakeHelp, value) :
-            CornerHelp.valid(portPreferences.getInt("brakeHelp", CornerHelp.DEFAULT));
-        brakeHelpInitialized = true;
-        chooseBrakeHelp(chosen);
-    }
-
-    private void chooseBrakeHelp(int value) {
         brakeHelp = CornerHelp.valid(value);
-        ((GameActivity) getContext()).brakeHelp = brakeHelp;
-        portPreferences.edit().putInt("brakeHelp", brakeHelp).apply();
         sent = false;
         if (inGame) sendState();
-    }
-
-    @Override protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        helpOfferDetached = false;
-        post(this::offerCornerHelp);
-    }
-
-    private void offerCornerHelp() {
-        if (!isAttachedToWindow() || editing || helpOfferDismissed || helpOffer != null || !RaceHints.helpOffer(installationHints) || controlLayout != IMMERSIVE ||
-            padInUse || hardwareInput || GamepadInput.externalInputAttached() || nativeLanSession() || scriptedDrive()) return;
-        /* This offer belongs to the front end, never to a running grid or countdown. */
-        if ((GameActivity.nativeRaceState(powerIcons) & 1) != 0) return;
-        GameActivity activity = (GameActivity) getContext();
-        GameActivity.nativePause(true);
-        android.widget.LinearLayout box = new android.widget.LinearLayout(activity);
-        box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int gap = Math.round(12 * density);
-        box.setPadding(gap, gap, gap, gap);
-        box.setBackgroundColor(Color.rgb(16, 16, 20));
-        String[] names = {activity.tr("Releases the gas (default)", "Отпускает газ (по умолчанию)"),
-            activity.tr("Also brakes", "Также тормозит"), activity.tr("Off", "Выключена")};
-        int[] values = {4, brakeHelp >= 1 && brakeHelp <= 3 ? brakeHelp : 2, 0};
-        for (int i = 0; i < names.length; ++i) {
-            final int value = values[i];
-            android.widget.Button button = new android.widget.Button(activity);
-            button.setText(names[i]); button.setAllCaps(false); button.setTextColor(Color.WHITE);
-            button.setMinHeight(Math.round(64 * density));
-            button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(i == 0 ? ACCENT : Color.rgb(45, 45, 50)));
-            android.widget.LinearLayout.LayoutParams row = new android.widget.LinearLayout.LayoutParams(-1, -2);
-            row.bottomMargin = gap; box.addView(button, row);
-            button.setOnClickListener(v -> {
-                chooseBrakeHelp(value); RaceHints.helpChosen(installationHints); helpOffer.dismiss();
-            });
-        }
-        android.widget.TextView note = new android.widget.TextView(activity);
-        note.setText(activity.tr("You can change this in Controls.", "Это можно изменить в настройках управления."));
-        note.setTextColor(Color.WHITE); box.addView(note);
-        helpOffer = new android.app.AlertDialog.Builder(activity)
-            .setTitle(activity.tr("Help in corners", "Помощь в поворотах")).setView(box).create();
-        helpOffer.setOnDismissListener(dialog -> {
-            helpOffer = null; helpOfferDismissed = true;
-            if (!helpOfferDetached && !activity.isFinishing()) GameActivity.nativePause(false);
-        });
-        helpOffer.setOnKeyListener((dialog, key, event) -> {
-            if (GamepadInput.isController(event)) {
-                dialog.dismiss(); return activity.dispatchKeyEvent(event);
-            }
-            return false;
-        });
-        helpOffer.show();
-        helpOffer.getWindow().getDecorView().setOnGenericMotionListener((view, event) -> {
-            if (event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)) {
-                if (helpOffer != null) helpOffer.dismiss();
-                return activity.dispatchGenericMotionEvent(event);
-            }
-            return false;
-        });
     }
 
     private boolean scriptedDrive() {
@@ -296,8 +219,7 @@ final class DrivingControls extends View implements SensorEventListener {
     void setPadInUse(boolean value) {
         if (padInUse == value) return;
         padInUse = value;
-        if (value && helpOffer != null) helpOffer.dismiss();
-        if (controlLayout != IMMERSIVE) return;
+        if (controlLayout == CLASSIC && !cruise.locked()) return;
         release();
         updateSensor();
         updateHorizon();
@@ -331,15 +253,14 @@ final class DrivingControls extends View implements SensorEventListener {
     /** Every 33 ms while a race is on the screen. The hints of the two upper corners stay until the start lights are
      *  out and then fade; a race without lights keeps them for 25 seconds. A race shows them once, not after a pause. */
     void pollRace() {
-        if (nativeLanSession() && helpOffer != null) helpOffer.dismiss();
-        if (!inGame) offerCornerHelp();
         if (!inGame || editing || getVisibility() != VISIBLE) return;
         int state = GameActivity.nativeRaceState(powerIcons);
-        gameDrives = powerIcons[ImmersiveTouch.DRIVER] != 0;
+        gameDrives = (state & 1) == 0 || powerIcons[ImmersiveTouch.DRIVER] != 0;
         refreshCruise();
-        if ((state & 1) == 0 || state >>> 8 != race || powerIcons[ImmersiveTouch.DRIVER] != 0) {
+        if (gameDrives || state >>> 8 != race) {
             driftTap.cancel(); removeCallbacks(driftTick);
-            cruise.cancel(); sendState(); invalidate();
+            if ((state & 1) == 0 || state >>> 8 != race) cruise.cancel();
+            sendState(); invalidate();
         }
         if (splitBits(state) != split) {
             release();
@@ -356,16 +277,17 @@ final class DrivingControls extends View implements SensorEventListener {
         int ready = state / RACE_POWER & 3;
         boolean immersive = immersive();
         pollHints(start, immersive, now);
-        gameDrives = powerIcons[ImmersiveTouch.DRIVER] != 0;
         boolean countdown = (state & RACE_COUNTDOWN) != 0;
         if (start || countdown && !tiltCountdown) { turn.restart(); tilt = 0; sendState(); }
         tiltCountdown = countdown;
         turn.hold(countdown);
         if (countdown) showCalibrationHint();
-        if (immersive) {
-            pollTiltTest(now);
+        if (immersive) pollTiltTest(now);
+        if (immersive || automaticArrows() || cruise.locked()) {
             if (now - sentAt >= RESEND_MS) sent = false;   /* the host may have dropped the gas for a reason of its own */
             sendState();
+        }
+        if (immersive) {
             powerReady = ready;
             return;
         }
@@ -457,11 +379,17 @@ final class DrivingControls extends View implements SensorEventListener {
 
     /** The level of the game's own icon under the finger, as a button; the icon counts one and a half times as large.
      *  A two-coloured icon stands for both levels: the one that can be paid, the stronger one first. */
-    private int powerIconAt(float x, float y) {
+    private int powerIconAt(float x, float y, int raceState) {
         float nearest = Float.MAX_VALUE;
         int mask = 0;
         if (x > viewWidth || y > viewHeight) return 0;
-        for (int i = 0; i < Math.min(4, (int) powerIcons[0]); ++i) {
+        if (powerIcons[ImmersiveTouch.ONSLAUGHT] != 0) {
+            int ready = raceState / RACE_POWER & 3;
+            int level = powerIconTap ? ImmersiveTouch.powerAt(x, y, powerIcons, ready, width, height, density)
+                : ImmersiveTouch.barAt(x, y, powerIcons, ready, width, height, density);
+            return level == ImmersiveTouch.LEVEL2 ? B : level == ImmersiveTouch.LEVEL1 ? A : 0;
+        }
+        for (int i = 0; i < Math.min(ImmersiveTouch.ICONS, (int) powerIcons[0]); ++i) {
             float halfX = Math.max(dp(24), powerIcons[4 + i * 5] * width * 1.5f), halfY = Math.max(dp(24), powerIcons[5 + i * 5] * height * 1.5f);
             float dx = (x - powerIcons[2 + i * 5] * width) / halfX, dy = (y - powerIcons[3 + i * 5] * height) / halfY;
             float distance = dx * dx + dy * dy;
@@ -479,7 +407,7 @@ final class DrivingControls extends View implements SensorEventListener {
         return Math.round((float) (45.0 * Math.pow(6.0 / 45.0, (clamped - 1) / 19.0)));
     }
 
-    boolean usesTilt() { return steeringMode == STEERING_TILT; }
+    boolean usesTilt() { return steering() == STEERING_TILT; }
     boolean hasTiltSensor() { return gravity != null; }
     boolean isEditing() { return editing; }
     int currentLayout() { return editing ? editedLayout : inGame ? DRIVING : NORMAL; }
@@ -534,7 +462,9 @@ final class DrivingControls extends View implements SensorEventListener {
         GameActivity activity = (GameActivity) getContext();
         String description = editing ? activity.tr(
             "Touch layout editor. Drag a control to move it; adjust size, opacity or visibility, then save or cancel.",
-            "Редактор сенсорных кнопок. Перетащите кнопку, измените размер, прозрачность или видимость, затем сохраните или отмените.") : immersive() ? activity.tr(
+            "Редактор сенсорных кнопок. Перетащите кнопку, измените размер, прозрачность или видимость, затем сохраните или отмените.") : automaticArrows() ? activity.tr(
+            "Steer with the arrows. Hold Brake to slow down. Gas resumes after braking or drifting.",
+            "Рулите стрелками. Удерживайте тормоз, чтобы замедлиться. После торможения или дрифта газ вернётся сам.") : immersive() ? activity.tr(
             "Race without buttons. The gas is always on. Steering by tilting: touch the screen anywhere to brake. Steering by the edges: hold its middle to brake. Tap the game's icons or the bar under the car for a power play. Upper left corner or Back: pause.",
             "Гонка без кнопок. Газ нажат всегда. При повороте наклоном тормозит касание в любом месте экрана, при повороте краями экрана его центр. Касание значков игры или полосы под машиной: выброс силы. Верхний левый угол или «Назад»: пауза.") : activity.tr(
             "Race touch controls. Hold a pedal to accelerate or brake; steer with your selected control mode. Slide from gas to a flame to set off a power play and keep accelerating. Upper left corner: pause. Upper right corner: tap to change the view, hold to look back.",
@@ -559,7 +489,7 @@ final class DrivingControls extends View implements SensorEventListener {
     private void updateSensor() {
         // Calibration also listens while the settings page is open.
         boolean wanted = sensorActive && !hardwareInput && gravity != null && (calibrationPending || (immersive() ? inGame && !padInUse && !edges() :
-            shown() && !editing && steeringMode == STEERING_TILT));
+            shown() && !editing && steering() == STEERING_TILT));
         if (wanted == listening) return;
         if (wanted) { if (!calibrationPending) turn.restart(); sensors.registerListener(this, gravity, SensorManager.SENSOR_DELAY_GAME); }
         else sensors.unregisterListener(this);
@@ -697,17 +627,17 @@ final class DrivingControls extends View implements SensorEventListener {
         if (leftArrow != null && currentLayout() == DRAG) {
             lx = (rightArrow.inUse ? 1 : 0) - (leftArrow.inUse ? 1 : 0);
             ly = 0;
-        } else if (leftArrow != null && currentLayout() == DRIVING && steeringMode == STEERING_ARROWS) {
+        } else if (leftArrow != null && currentLayout() == DRIVING && steering() == STEERING_ARROWS) {
             lx = (rightArrow.inUse ? 1 : 0) - (leftArrow.inUse ? 1 : 0);
             ly = 0;
-        } else if (currentLayout() == DRIVING && steeringMode == STEERING_TILT) {
+        } else if (currentLayout() == DRIVING && steering() == STEERING_TILT) {
             lx = tilt;
             ly = 0;
-        } else if (currentLayout() == DRIVING && steeringMode == STEERING_WHEEL && steeringWheel != null) {
+        } else if (currentLayout() == DRIVING && steering() == STEERING_WHEEL && steeringWheel != null) {
             lx = deadZone(steeringWheel.value, steeringDeadZone);
             ly = 0;
         }
-        if (currentLayout() == DRIVING && (steeringMode == STEERING_STICK || steeringMode == STEERING_WHEEL))
+        if (currentLayout() == DRIVING && (steering() == STEERING_STICK || steering() == STEERING_WHEEL))
             lx = GamepadInput.steering(lx, ((GameActivity)getContext()).turnSensitivity);
         float rx = rightStick == null ? 0 : rightStick.xValue;
         float ry = rightStick == null ? 0 : rightStick.yValue;
@@ -715,15 +645,10 @@ final class DrivingControls extends View implements SensorEventListener {
         float rt = (buttons & GAS) != 0 ? 1 : 0;
         if (currentLayout() == DRIVING) {
             long now = android.os.SystemClock.uptimeMillis();
-            boolean down = lt > .5f, locked = cruise.locked();
-            applyTouchBrake(down, rt, lx, now);
-            if (locked && !cruise.locked()) {
-                boolean gas = false;
-                for (Control control : controls) if (!control.hidden()) gas |= (control.outputButtons() & GAS) != 0;
-                buttons = gas ? buttons | GAS : buttons & ~GAS;
-                applyTouchBrake(down, gas ? 1 : 0, lx, now);
-            }
+            if (automaticArrows()) rt = shown() && !padInUse && !gameDrives ? 1 : 0;
+            applyTouchBrake(lt > .5f, rt, lx, now);
             lt = driftTap.lt; rt = driftTap.rt;
+            if (automaticArrows() && rt > 0 && !driftTap.blocksHelp(now)) buttons |= brakeHelp << 20;
         }
         if (currentLayout() == DRIVING && (buttons & DPAD_DOWN) != 0) { ry = 1; buttons &= ~DPAD_DOWN; }
         if (!sent || buttons != lastButtons || lx != lastLeftX || ly != lastLeftY || rx != lastRightX ||
@@ -731,12 +656,12 @@ final class DrivingControls extends View implements SensorEventListener {
             // Complete the touch before changing routing: an orphan UP in menu mode cancels queued pulses.
             boolean pausePressed = inGame && (buttons & START) == 0 && (lastButtons & START) != 0;
             fallbackButtons(buttons, lastButtons);
-            GameActivity.nativeSteeringDigital(currentLayout() == DRIVING && steeringMode == STEERING_ARROWS);
+            GameActivity.nativeSteeringDigital(currentLayout() == DRIVING && steering() == STEERING_ARROWS);
             GameActivity.nativeController(currentLayout() == NORMAL ? 0 : buttons & ~(GAS | BRAKE | START), lx, ly, rx, ry, lt, rt);
             lastButtons = buttons;
             lastLeftX = lx; lastLeftY = ly; lastRightX = rx; lastRightY = ry;
             lastLeftTrigger = lt; lastRightTrigger = rt;
-            sent = true;
+            sent = true; sentAt = android.os.SystemClock.uptimeMillis();
             if (pausePressed) {
                 ((GameActivity) getContext()).onDrivingPause();
             }
@@ -749,12 +674,10 @@ final class DrivingControls extends View implements SensorEventListener {
 
     boolean driftOnTap() { return driftEnabled; }
     private void applyTouchBrake(boolean down, float gas, float steer, long now) {
-        boolean locked = cruise.locked();
         driftTap.apply(down, gas, steer, now, driftEnabled && inGame && !editing && !padInUse && !hardwareInput && !gameDrives && !tiltCountdown);
         removeCallbacks(driftTick);
         long delay = driftTap.next(now);
         if (delay > 0 && inGame) postDelayed(driftTick, delay);
-        if (locked != cruise.locked()) invalidate();
     }
 
     private void refreshCruise() {
@@ -767,26 +690,27 @@ final class DrivingControls extends View implements SensorEventListener {
             cruiseEnabled = value; cruise.cancel(); driftTap.cancel(); removeCallbacks(driftTick); sendState(); invalidate();
         }
     }
-    private boolean cruiseTouch() { return cruiseEnabled && inGame && !immersive() && currentLayout() == DRIVING && rightTrigger.binding == 0; }
+    private boolean cruiseTouch() { return cruiseEnabled && inGame && !immersive() && !automaticArrows() && currentLayout() == DRIVING && rightTrigger.binding == 0; }
     private void cruiseDown(Control control, int finger, long time) {
         if (!cruiseTouch()) return;
-        if (control.binding == 7 || control == leftTrigger && control.binding == 0) driftTap.brakeDown(cruise, finger, lastLeftX, driftEnabled);
+        if (control.binding == 7 || control == leftTrigger && control.binding == 0) cruise.brakeDown();
         else if (control == rightTrigger) cruise.down(finger, time);
     }
     private void cruiseAbandon(Control control, int finger) {
         if (control == rightTrigger) cruise.abandon(finger);
-        if (control.binding == 7 || control == leftTrigger && control.binding == 0) driftTap.brakeUp(cruise, finger);
+        if (control.binding == 7 || control == leftTrigger && control.binding == 0) cruise.brakeUp();
     }
     private boolean handleTransformedMotion(MotionEvent event) {
         refreshCruise();
         if (editing) return editorMotion(event);
-        // The HUD is shared by the two driving layouts. Reserve only the finger on
+        int raceState = 0;
+        // The HUD is shared by all driving layouts. Reserve only the finger on
         // the live icon before the immersive brake or a classic power play sees it.
         if (inGame && !hardwareInput && getVisibility() == VISIBLE) {
             int kind = event.getActionMasked();
             if (kind == MotionEvent.ACTION_DOWN || kind == MotionEvent.ACTION_POINTER_DOWN ||
                 kind == MotionEvent.ACTION_UP || kind == MotionEvent.ACTION_POINTER_UP)
-                GameActivity.nativeRaceState(powerIcons);
+                raceState = GameActivity.nativeRaceState(powerIcons);
             int offer = replay.motion(event, powerIcons, width, height, density);
             if (offer > 0) nativeInstantReplay(offer);
             if (offer != 0) return true;
@@ -799,12 +723,12 @@ final class DrivingControls extends View implements SensorEventListener {
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             if (!controlsVisible) return false;
             Control hit = controlAt(x, y);
-            if (hit == null && shown() && powerIconTap) {
-                int power = powerIconAt(x, y);
+            if (hit == null && shown() && (powerIconTap || powerIcons[ImmersiveTouch.ONSLAUGHT] != 0)) {
+                int power = powerIconAt(x, y, raceState);
                 if (power != 0) { pulse(power); return true; }
             }
             if (hit == null) hit = zoneAt(x, y);
-            if (hit == null && shown() && currentLayout() == DRIVING && steeringMode == STEERING_STICK && floatingSteering &&
+            if (hit == null && shown() && currentLayout() == DRIVING && steering() == STEERING_STICK && floatingSteering &&
                 !leftStick.inUse && !leftStick.hidden() && x < viewWidth * .42f && y > viewHeight * .4f && y <= viewHeight) hit = leftStick;
             if (hit == null) return false;
             pointers.put(pointerId, hit);
@@ -857,7 +781,7 @@ final class DrivingControls extends View implements SensorEventListener {
                     if (((GameActivity)getContext()).deviceVibration)
                         performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                 }
-            } else if (control.binding == 7 || control == leftTrigger && control.binding == 0) driftTap.brakeUp(cruise, pointerId);
+            } else if (control.binding == 7 || control == leftTrigger && control.binding == 0) cruise.brakeUp();
             control.up();
             pointers.remove(pointerId);
             sendState();
@@ -1083,8 +1007,6 @@ final class DrivingControls extends View implements SensorEventListener {
     }
 
     @Override protected void onDetachedFromWindow() {
-        helpOfferDetached = true;
-        if (helpOffer != null) helpOffer.dismiss();
         sensorActive=false;
         if (listening) sensors.unregisterListener(this);
         listening = false;
@@ -1163,14 +1085,14 @@ final class DrivingControls extends View implements SensorEventListener {
         rightStick = new Stick("rs", "R", w * .67f, h * .77f, stickRadius);
         controls.add(leftStick);
         controls.add(rightStick);
-        leftStick.visibleOn = steeringMode == STEERING_STICK ? EN_DRIVING : 0;
+        leftStick.visibleOn = steering() == STEERING_STICK ? EN_DRIVING : 0;
         steeringWheel = new Wheel("wheel", w * .16f, h * .73f, stickRadius);
-        steeringWheel.visibleOn = steeringMode == STEERING_WHEEL ? EN_DRIVING : 0;
+        steeringWheel.visibleOn = steering() == STEERING_WHEEL ? EN_DRIVING : 0;
         controls.add(steeringWheel);
         float arrowSide = unit * 1.15f;
         leftArrow = new Arrow("carril_izq", w * .16f, h * .73f, arrowSide, -1);
         rightArrow = new Arrow("carril_der", w * .16f, h * .73f, arrowSide, 1);
-        if (steeringMode == STEERING_ARROWS) {
+        if (steering() == STEERING_ARROWS) {
             leftArrow.visibleOn |= EN_DRIVING;
             rightArrow.visibleOn |= EN_DRIVING;
         }
@@ -1197,7 +1119,8 @@ final class DrivingControls extends View implements SensorEventListener {
         rightTrigger = new Trigger("rt", "Accelerate", w * .93f, h * .10f, shoulderW, shoulderH, false);
         controls.add(leftTrigger);
         x.visibleOn = y.visibleOn = EN_NORMAL;
-        leftTrigger.visibleOn = rightTrigger.visibleOn = EN_DRIVING;
+        leftTrigger.visibleOn = EN_DRIVING;
+        rightTrigger.visibleOn = automaticArrows() ? 0 : EN_DRIVING;
         controls.add(rightTrigger);
         RectButton back = new RectButton("back", "End", w * .44f, h * .79f, unit * .82f, unit * .45f, BACK);
         RectButton start = new RectButton("start", "Enter", w * .55f, h * .79f, unit * .92f, unit * .45f, START);
@@ -1211,7 +1134,8 @@ final class DrivingControls extends View implements SensorEventListener {
             rightArrow.defaultFor(d, 146 * u, h - 64 * u, 76 * u / arrowSide);
             // Both flames stand over the gas: the thumb slides up to either and goes on accelerating.
             rightTrigger.defaultFor(d, w - 66 * u, h - 82 * u, 120 * u / (shoulderW * 1.15f));
-            leftTrigger.defaultFor(d, w - 152 * u, h - 66 * u, 84 * u / (shoulderW * .9f));
+            if (automaticArrows()) leftTrigger.defaultFor(d, w - 76 * u, h - 76 * u, 104 * u / (shoulderW * .9f));
+            else leftTrigger.defaultFor(d, w - 152 * u, h - 66 * u, 84 * u / (shoulderW * .9f));
             a.defaultFor(d, w - 106 * u, h - 180 * u, 29 * u / buttonRadius);
             b.defaultFor(d, w - 40 * u, h - 180 * u, 29 * u / buttonRadius);
             rightStick.defaultFor(d, w * .5f, h - 82 * u, 54 * u / stickRadius);
@@ -1266,6 +1190,8 @@ final class DrivingControls extends View implements SensorEventListener {
 
     private void load(Control control) {
         for (int d = 0; d < 3; ++d) {
+            // A hidden or remapped classic pedal must not remove the only brake.
+            if (automaticArrows() && d == DRIVING) { control.pa[d] = opacity; continue; }
             String key = key(control, d);
             control.pa[d] = clamp(preferences.getFloat(key + "_opacity", opacity), .2f, 1);
             control.hiddenLayout[d] = preferences.getBoolean(key + "_hidden", false);
@@ -1766,7 +1692,7 @@ final class DrivingControls extends View implements SensorEventListener {
                     slideButtons |= control.binding == 0 ? mask : ACTION_MASKS[control.binding];
             }
         }
-        @Override int buttons() { return inUse ? slideButtons | (brake ? BRAKE : GAS) : !brake && cruise.locked() ? GAS : 0; }
+        @Override int buttons() { return inUse ? slideButtons | (brake ? BRAKE : GAS) : !brake && cruise.locked() && !gameDrives && !padInUse ? GAS : 0; }
         @Override void release() { super.release(); slideButtons = 0; }
         @Override int visualState() { return super.visualState() * 31 + slideButtons; }
         @Override boolean baseContains(float x, float y) { return currentLayout() == NORMAL ? super.baseContains(x, y) : pedal.contains(x, y); }

@@ -61,16 +61,47 @@ static int test_debris(void)
     upload(p,3); d3d_palette_draw(&t,16,c40);
     const palette_input *captured=palette_input_find(UINT64_C(0x589a931c98035b6b));
     CHECK(captured && captured->input_register==1 && !captured->usage_index && !captured->component);
+    unsigned seen[5]={0};
     for(unsigned n=0;n<sizeof palette_inputs/sizeof palette_inputs[0];++n) {
         const palette_input *in=palette_inputs+n;
+        CHECK(in->influences>=1 && in->influences<=4 && in->usage_index<3);
+        ++seen[in->influences];
         for(unsigned i=0;i<6;i++) {
             memset(v[i].tc,0,sizeof v[i].tc);
-            v[i].tc[in->usage_index][in->component]=i<3?0.f:1.f;
+            if (in->influences==1) {
+                v[i].tc[in->usage_index][in->component]=i<3?0.f:1.f;
+            } else {
+                /* The first sampled index is identical on both panels.
+                 * The weights, including the last lane, separate them. */
+                CHECK(in->usage_index);
+                unsigned last=in->influences-1;
+                v[i].tc[in->usage_index][last]=1.f;
+                v[i].tc[in->usage_index-1][0]=i<3?.875f:.125f;
+                v[i].tc[in->usage_index-1][last]=1.f-v[i].tc[in->usage_index-1][0];
+            }
         }
         z=d3d_debris_indices(&device,in->key,3,0,0,9,0,5,NULL);
         CHECK(z && !memcmp(z,wide,24) && z[7]==2 && wide[7]==3);
+        if (in->influences>1) {
+            for(unsigned i=0;i<6;++i) {
+                v[i].tc[in->usage_index-1][0]=.5f;
+                v[i].tc[in->usage_index-1][in->influences-1]=.5f;
+            }
+            CHECK(!d3d_debris_indices(&device,in->key,3,0,0,9,0,5,NULL));
+            v[0].tc[in->usage_index][in->influences-1]=2;
+            CHECK(!d3d_debris_indices(&device,in->key,3,0,0,9,0,5,NULL));
+        }
     }
-    key=palette_inputs[sizeof palette_inputs/sizeof palette_inputs[0]-1].key;
+    CHECK(seen[1] && seen[2] && seen[3] && seen[4]);
+    const palette_input *pixel=palette_input_find(UINT64_C(0x77cf89cc512c4c99));
+    CHECK(pixel && pixel->influences==2 && pixel->usage_index==1);
+    key=UINT64_C(0x944a4b7b707c405e);
+    pixel=palette_input_find(key);
+    CHECK(pixel && pixel->influences==1 && pixel->usage_index==0 && pixel->component==0);
+    for(unsigned i=0;i<6;i++) {
+        memset(v[i].tc,0,sizeof v[i].tc);
+        v[i].tc[0][0]=i<3?0.f:1.f;
+    }
     /* Long faces on intact large scenery must be preserved. */
     for(unsigned i=3;i<6;i++) v[i].pos[0]+=20;
     CHECK(!d3d_debris_indices(&device,key,1,0,0,9,0,5,NULL));
@@ -121,6 +152,7 @@ static int test_debris(void)
     d3d_palette_present(600);
     CHECK(!debris_stats[0].draws && !debris_stats[1].draws);
     palette_drop(&t);
-    puts("PASS: separated pieces, 69 vehicle and 52 rigid shaders, 16/32-bit and sparse indices");
+    printf("PASS: 69 vehicle shaders, %u/%u/%u/%u shaders with 1/2/3/4 influences, 16/32-bit and sparse indices\n",
+           seen[1],seen[2],seen[3],seen[4]);
     return 0;
 }

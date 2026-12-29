@@ -29,7 +29,7 @@ def check(root, folder):
         "private String effectiveRenderer(", "private boolean launchWhenReady(", "@Override public void onUserInteraction(", "private static boolean stoppedConversion(",
         "private void pickFolder(", "private void resumeFolderPicker(", "private void refreshDistributions(",
         "private static final class FileStatus", "private File downloadsFolder(", "private void pickArchive(", "private void addGameDataActions(",
-        "private void refreshFiles(", "private String missingSummary(", "private boolean allFixed("))
+        "static boolean absentOptional(", "private void refreshFiles(", "private String missingSummary(", "private boolean allFixed("))
     methods += "\n" + re.search(r"    private boolean playReady\(\) [^\n]+", source).group()
     program = r'''
 import java.util.*;
@@ -86,7 +86,7 @@ class Texts {
         NEEDS_FILES_ACCESS=133,MISSING=3,CHOOSE_GAME_FILES=185,REFUSED=134,LAST_EXIT=122,N_FAILED_DEFAULT=135,
         N_FAILED=70,RETURN=1,NOT_FOUND_YET=4,FIXED_HINT=10,IMPORT_FOLDER=8,IMPORT_ARCHIVE=9,ARCHIVE=7,
         GOG_IMPORT=175,GOG_HINT=176,PICKER_DISABLED_BUILTIN=130,PICKER_MISSING_BUILTIN=131,ENABLE=45,RF_NOTE=243,TEX_ALL_SUPPORTED=244,
-        ARCHIVE_UNAVAILABLE=255,CHOOSE_ZIP=256,FOUND_DOWNLOAD_ARCHIVE=257,USE_DOWNLOAD_ARCHIVE=258,CHOOSE_DOWNLOAD_ARCHIVE=259,STORAGE_SETTINGS=260,TEX_STOPPED=266;
+        ARCHIVE_UNAVAILABLE=255,CHOOSE_ZIP=256,FOUND_DOWNLOAD_ARCHIVE=257,USE_DOWNLOAD_ARCHIVE=258,CHOOSE_DOWNLOAD_ARCHIVE=259,STORAGE_SETTINGS=260,TEX_STOPPED=266,OPTIONAL=271;
     static String t(Object context,int id){return Integer.toString(id);}
     static String fmt(Object c,int id,Object... args){return t(c,id)+":"+Arrays.toString(args);}
     static String of(Object c,Object text){return text.toString();}
@@ -126,7 +126,8 @@ class Launch {
 class Spec {Object texturesAtLoad;
     List<String> formats(Distribution d){return textureFormats;} List<String> textureFormats=TextureFormats.DXT; String textureBackend="converter";
     static class Mode {String kind="gles",title="GLES"; int gles;String driverKey(){return kind.equals("turnip")||kind.equals("panvk")?kind:"stock";}boolean vulkanKind(){return !kind.equals("gles");}}
-    static class Part {boolean fixed,optional,mount;String id="game",title="Data",folderTitle="Game",folderGroup="";Map<String,Object> userFolders=new LinkedHashMap<>();}
+    static class Part {boolean fixed,optional,mount;String id="game",title="Data",folderTitle="Game",folderGroup="";
+        List<String> required=new ArrayList<>();Map<String,Object> userFolders=new LinkedHashMap<>();}
     static class Distribution {
         Object theme;
         String id="edition",title="Game",version="1.0";boolean present=true,ready=true,running;
@@ -175,6 +176,7 @@ public class GroupUiCheck extends Activity {
     void checkRenderer(){}
     final Set<Integer> refreshPending=new LinkedHashSet<>();
     boolean autoLaunch(){++autoCalls;return autoResult;}void playRequested(){++requestedCalls;}boolean hyperOsTip(){return false;}boolean rendererFailureOffer(){return false;}
+    boolean firstArchiveOffer(){return false;}
     boolean isFinishing(){return finishing;}boolean convertedTextures(){return false;}
     boolean idle(){return !initializing&&busy==null&&!Work.busy();}
     interface Done<T>{void accept(T v);}
@@ -323,6 +325,11 @@ public class GroupUiCheck extends Activity {
         assert textCount(content.files,"/games/toe")==2 : "show the other chosen root regardless of selection";
         assert textCount(content.files,"/UserMODs")==2;
         assert textCount(content.files,"/Maps")==0&&textCount(content.files,"/UserCampaigns")==0;
+        Spec.Part addon=new Spec.Part();addon.id="addon";addon.optional=true;addon.required.add("game.dat");
+        content.selected.parts.add(addon);content.refresh(Texts.GAME_FILES);
+        assert textCount(content.files,Integer.toString(Texts.OPTIONAL))==1 : "missing optional data is labeled";
+        addon.required.add("extra.dat");content.refresh(Texts.GAME_FILES);
+        assert textCount(content.files,Integer.toString(Texts.OPTIONAL))==0 : "partial installs still report missing files";
         guided.selected.parts.add(new Spec.Part());guided.selected.ready=false;
         guided.refresh(Texts.PLAY,Texts.GAME_FILES);
         assert guided.filesExpanded&&guided.promptedFiles.equals(guided.selected.id);

@@ -233,7 +233,6 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
     int aspectMode;
     int controlLayout, immersiveSteering, brakeHelp;
-    private static final int BRAKE_HELP_NORMAL = 2;
     boolean levelHorizon = true;
     int steeringMode, steeringSensitivity, turnSensitivity = 10, uiScale = 100, renderScale = 100;
     boolean instantSteering, aspectCorrection, controllerVibration, deviceVibration;
@@ -413,10 +412,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     /** The frame limit of a player who never chose one (also "default" in port.json and selected_fps in android_main.c). */
     static final int DEFAULT_FPS = 60;
 
-    /** Port frame limits: 30 (original), 40, 45, 50, 60; anything else is the default. */
+    /** Only the limits offered in the port settings are accepted. */
     static float allowedFps(float value) {
         int rounded = Math.round(value);
-        if (Math.abs(value - rounded) < .01f && (rounded == 30 || rounded == 40 || rounded == 45 || rounded == 50 || rounded == 60)) return rounded;
+        if (Math.abs(value - rounded) < .01f && Fps120.allowed(rounded)) return rounded;
         return DEFAULT_FPS;
     }
 
@@ -431,11 +430,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private void applyFps() {
         refreshFpsRates();
+        fpsLimit = Fps120.effective(this, fpsValue());
         WindowManager.LayoutParams options = getWindow().getAttributes();
         Display display = getWindowManager().getDefaultDisplay();
         Display.Mode current = display.getMode();
         Display.Mode chosen = null, highest = null;
-        if (requestDisplay60) {
+        if (fpsValue() > 60f) {
+            chosen = Fps120.mode(display, fpsValue());
+        } else if (requestDisplay60) {
             for (Display.Mode mode : display.getSupportedModes()) {
                 if (mode.getPhysicalWidth() != current.getPhysicalWidth() ||
                     mode.getPhysicalHeight() != current.getPhysicalHeight()) continue;
@@ -468,7 +470,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private void applySurfaceFrameRate() {
         if (Build.VERSION.SDK_INT >= 30 && surface != null && surface.getHolder().getSurface().isValid()) {
-            surface.getHolder().getSurface().setFrameRate(requestDisplay60 ? fpsValue() : 0f,
+            surface.getHolder().getSurface().setFrameRate(Fps120.surfaceRate(fpsValue(), displayRate, requestDisplay60),
                 Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
         }
     }
@@ -592,7 +594,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         steeringSensitivity = preferences.getInt("steeringSensitivity", 10);
         fpsQaOverride = qaProfile != null && getIntent().hasExtra("fpsLimit");
         parallelThreads = qaPreferences ? preferences.getBoolean("parallelThreads", true) : !"0".equals(launch.option("parallel_threads"));
-        try { android.system.Os.setenv("SS_PARALLEL_GUEST", parallelThreads ? "1" : "0", true); }
+        try {
+            android.system.Os.setenv("SS_PARALLEL_GUEST", parallelThreads ? "1" : "0", true);
+            android.system.Os.setenv("SS_QUARRY_ENABLED", "0".equals(launch.option("quarry_enabled")) ? "0" : "1", true);
+            android.system.Os.setenv("SS_XBOX_MODES_ENABLED", GameFolders.xboxModesEnabled(launch.option("xbox_modes_enabled")) ? "1" : "0", true);
+        }
         catch (android.system.ErrnoException e) { throw new IllegalStateException(e); }
         String launcherFpsOption = launch.option("fps_limit");
         fpsConfiguredByLauncher = fpsQaOverride || getIntent().hasExtra("launcherFpsLimit");
@@ -605,6 +611,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             fpsLimit = allowedFps(preferences.getInt("fpsLimit", DEFAULT_FPS));
             fpsConfiguredByLauncher = true;
         }
+        fpsLimit = Fps120.effective(this, fpsLimit);
         nextFpsLimit = Math.round(fpsLimit);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
@@ -646,10 +653,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         drivingControls.setSensitivity(steeringSensitivity);
         drivingControls.setEnabled(preferences.getBoolean("drivingEnabled", true));
         drivingControls.setPowerIconTap(preferences.getBoolean("powerIconTap", true));
-        controlLayout = preferences.getInt("controlLayout", DrivingControls.IMMERSIVE) == DrivingControls.CLASSIC ? DrivingControls.CLASSIC : DrivingControls.IMMERSIVE;
+        controlLayout = DrivingControls.validLayout(preferences.getInt("controlLayout", DrivingControls.IMMERSIVE));
         immersiveSteering = preferences.getInt("immersiveSteering", DrivingControls.IMMERSIVE_TILT) == DrivingControls.IMMERSIVE_EDGES ? DrivingControls.IMMERSIVE_EDGES : DrivingControls.IMMERSIVE_TILT;
         levelHorizon = preferences.getBoolean("levelHorizon", true);
-        brakeHelp = Math.max(0, Math.min(3, preferences.getInt("brakeHelp", BRAKE_HELP_NORMAL)));
+        brakeHelp = loadBrakeHelp(preferencesSuffix);
         drivingControls.setBrakeHelp(brakeHelp);
         drivingControls.setImmersive(controlLayout, immersiveSteering, levelHorizon, false);
         if (qaPreferences) drivingControls.setTiltTest(new File(ProfileStorage.profile(this), "tilt-test"));
@@ -1069,8 +1076,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     /** The layout of the race controls and what belongs to it. Works at once, also from the pause. */
-    void changeControlLayout() {
-        controlLayout = controlLayout == DrivingControls.IMMERSIVE ? DrivingControls.CLASSIC : DrivingControls.IMMERSIVE;
+    void changeControlLayout(int direction) {
+        controlLayout = Math.floorMod(controlLayout + (direction < 0 ? -1 : 1), DrivingControls.LAYOUT_COUNT);
         preferences.edit().putInt("controlLayout", controlLayout).apply();
         drivingControls.setImmersive(controlLayout, immersiveSteering, levelHorizon, true);
     }
@@ -1080,8 +1087,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         preferences.edit().putInt("immersiveSteering", immersiveSteering).apply();
         drivingControls.setImmersive(controlLayout, immersiveSteering, levelHorizon, true);
     }
+    private int loadBrakeHelp(String preferencesSuffix) {
+        int saved = preferences.getInt("brakeHelp", CornerHelp.DEFAULT);
+        if (preferences.getBoolean("brakeHelpMigrated", false)) return CornerHelp.valid(saved);
+        int offer = saved == 4 ? getSharedPreferences("corner_help_offer" + preferencesSuffix, MODE_PRIVATE)
+            .getInt("cornerHelpOffer", 0) : 0;
+        int value = CornerHelp.migrate(saved, offer);
+        preferences.edit().putInt("brakeHelp", value).putBoolean("brakeHelpMigrated", true).apply();
+        return value;
+    }
     void changeBrakeHelp(int direction) {
-        brakeHelp = (brakeHelp + (direction < 0 ? 3 : 1)) % 4;
+        brakeHelp = CornerHelp.next(brakeHelp, direction);
         preferences.edit().putInt("brakeHelp", brakeHelp).apply();
         drivingControls.setBrakeHelp(brakeHelp);
     }
@@ -1144,10 +1160,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     int nextFpsLimit() { return nextFpsLimit; }
     boolean parallelThreads() { return parallelThreads; }
     void changeFpsLimit(int direction) {
-        int[] values = {30, 40, 45, 50, 60};
-        int index = 0;
-        for (int i = 0; i < values.length; ++i) if (values[i] == nextFpsLimit) index = i;
-        int next = values[Math.floorMod(index + direction, values.length)];
+        int next = Fps120.next(this, nextFpsLimit, direction);
         if (!qaPreferences && !org.splitsecond.port.launcher.GameOptions.set(this, "fps_limit", Integer.toString(next))) {
             android.widget.Toast.makeText(this, tr("Could not save settings", "Не удалось сохранить настройки"), android.widget.Toast.LENGTH_LONG).show();
             return;
@@ -1228,8 +1241,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return;
         }
         File userdata = ProfileStorage.profile(this);
-        String folderProblem = GameFolders.problem(game, userdata, getFilesDir().getParentFile(), launch.folder("quarry"),
-            launch.mounted("game"), launch.mounted("quarry"));
+        String folderProblem = LauncherHooks.launchProblem(this, launch.distribution(), game);
         if (folderProblem != null) { refuse(folderProblem); return; }
         try {
             ProfileStorage.migrate(this);

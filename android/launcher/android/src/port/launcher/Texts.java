@@ -77,7 +77,8 @@ final class Texts {
     /** The last id: the table has one row per id (the selfcheck verifies it). */
     static final int ADDON_SEPARATE = 269;
     static final int ADDON_ARCHIVE = 270;
-    static final int LAST = ADDON_ARCHIVE;
+    static final int OPTIONAL = 271;
+    static final int LAST = OPTIONAL;
 
     private static final String[][] TEXTS = {
         {"Play", "Играть", "Spielen", "Graj",
@@ -855,6 +856,8 @@ final class Texts {
          "%1$s è estratto in %2$s. Giocando dall’archivio non verrà usato; estrai il gioco qui per usare l’espansione.",
          "%1$s está descomprimido en %2$s. Jugar desde el archivo no lo usará; descomprime el juego aquí para usar el contenido adicional.",
          "%1$s je rozbalen v %2$s. Hra z archivu jej nepoužije; rozbalte hru sem, chcete-li používat doplněk."},
+        {"Optional", "Необязательно", "Optional", "Opcjonalnie",
+         "Facultatif", "Facoltativo", "Opcional", "Volitelné"},
     };
 
     private static final int UNREAD = -2;

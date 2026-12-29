@@ -803,6 +803,18 @@ public final class LauncherSelfcheck {
         extra.required.add("modes.dat"); extra.needed.add(new Glob("modes.dat"));
         d.parts.add(0, addon); d.parts.add(extra);
         File target = new File(work, "game");
+        check(LauncherActivity.absentOptional(extra, Install.missing(extra, target)), "absent optional part is neutral");
+        check(!LauncherActivity.absentOptional(base, Install.missing(base, target)), "missing base remains an error");
+        check(!LauncherActivity.absentOptional(extra, Collections.emptyList()), "mounted or complete part remains visible");
+        File partial = new File(work, "partial");
+        partial.mkdirs();
+        File marker = new File(partial, extra.marker);
+        Files.write(marker.toPath(), new byte[0]);
+        check(!LauncherActivity.absentOptional(extra, Install.missing(extra, partial)), "empty add-on file remains an error");
+        Files.write(marker.toPath(), new byte[]{1});
+        extra.required.add("second.dat");
+        check(!LauncherActivity.absentOptional(extra, Install.missing(extra, partial)), "partial add-on remains an error");
+        extra.required.remove("second.dat");
         for (boolean combined : new boolean[]{true, false}) {
             File archive = new File(work, combined ? "combined.zip" : "quarry-only.zip");
             try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(new FileOutputStream(archive))) {
@@ -823,6 +835,41 @@ public final class LauncherSelfcheck {
                 "combined archive and later Quarry-only archive preserve all parts");
         }
         check(Install.discover(d, target).size() == 3, "combined folder discovers game and both optional parts");
+
+        // A stored base ZIP and a separate stored add-on ZIP keep independent indices.
+        for (Spec.Part part : Arrays.asList(base, extra)) {
+            File archive = new File(work, part.id + ".zip");
+            File index = new File(work, part.id + ".zmi");
+            byte[] data = part.id.getBytes("UTF-8");
+            CRC32 crc = new CRC32();
+            crc.update(data);
+            try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(new FileOutputStream(archive))) {
+                java.util.zip.ZipEntry entry = new java.util.zip.ZipEntry("copy/" + part.marker);
+                entry.setMethod(java.util.zip.ZipEntry.STORED);
+                entry.setSize(data.length);
+                entry.setCrc(crc.getValue());
+                out.putNextEntry(entry);
+                out.write(data);
+            }
+            try (Zip zip = new Zip(new FileInputStream(archive).getChannel())) {
+                List<Install.ArchivePart> plans = Install.plan(zip, Collections.singletonList(d));
+                check(plans.size() == 1 && plans.get(0).part == part && Install.mountable(plans.get(0)),
+                    "independent archive selected for " + part.id);
+                StoredArchive.Plan stored = StoredArchive.plan(zip, plans.get(0).root, part.needed);
+                check(stored.sidecarFiles == 0, "stored part needs no unpacking");
+                StoredArchive.writeIndex(stored, zip.length(), StoredArchive.fingerprint(zip), index);
+            }
+        }
+        for (Spec.Part part : Arrays.asList(base, extra)) {
+            File index = new File(work, part.id + ".zmi");
+            File read = new File(work, "check/" + part.marker);
+            try (FileInputStream archive = new FileInputStream(new File(work, part.id + ".zip"))) {
+                check(StoredArchive.matches(index, archive.getChannel()) &&
+                    StoredArchive.extract(index, archive.getChannel(), part.marker, read) &&
+                    Arrays.equals(Files.readAllBytes(read.toPath()), part.id.getBytes("UTF-8")),
+                    "each stored marker survives mounting the other part");
+            }
+        }
     }
 
     static void addonFirst(File work) throws Exception {

@@ -13,7 +13,9 @@ public final class LauncherHooks implements PortHooks {
     static final String[] ASPECTS = {"device", "16:9", "5:4"};
     @Override public void migrate(Context context) {
         Map<String,String> previous = new HashMap<>();
-        previous.put("part.splitsecond.game", new File(android.os.Environment.getExternalStorageDirectory(), "SplitSecond/game").getPath());
+        File legacy = new File(android.os.Environment.getExternalStorageDirectory(), "SplitSecond/game");
+        if (new File(legacy, "ssversion.ini").isFile() && new File(legacy, "data/resident.ark").isFile())
+            previous.put("part.splitsecond.game", legacy.getPath());
         /* Chosen in the game by an earlier version, now options of the launcher too. */
         SharedPreferences game = context.getSharedPreferences("port", Context.MODE_PRIVATE);
         if (game.contains("graphicsQuality")) previous.put("option.graphics_quality", Integer.toString(game.getInt("graphicsQuality", 0)));
@@ -29,6 +31,12 @@ public final class LauncherHooks implements PortHooks {
             || !"0".equals(PortOptions.value(context, "graphics_quality"));
     }
     @Override public boolean compactChoices(String section) { return "picture".equals(section); }
+    @Override public boolean performanceHudLast() { return true; }
+    @Override public boolean optionChoiceVisible(Context context, String key, String value) {
+        if (!"fps_limit".equals(key)) return true;
+        float fps = Float.parseFloat(value);
+        return Fps120.effective(context, fps) == fps;
+    }
     /** The resolution as the game will show it (ss_scene.c, display.c): "1936 x 864 (80 %)". */
     @Override public String optionTitle(Context context, String key, String value, String title) {
         if (!"render_scale".equals(key) || !value.matches("\\d+")) return title;
@@ -94,17 +102,26 @@ public final class LauncherHooks implements PortHooks {
     @Override public String installationProblem(Context context, String distribution, String part, File folder, Map<String,File> planned) {
         File game = planned.get("game");
         if (game == null) game = "game".equals(part) ? folder : Launch.folder(context, distribution, "game");
-        File quarry = "quarry".equals(part) ? folder : null;
         return folderProblem(context, GameFolders.problem(game, ProfileStorage.profile(context),
-            context.getFilesDir().getParentFile(), quarry, mounted(context, distribution, "game", game),
-            mounted(context, distribution, "quarry", quarry), planned.containsKey("quarry")));
+            context.getFilesDir().getParentFile(), mounted(context, distribution, "game", game),
+            new GameFolders.Addon(part, folder, mounted(context, distribution, part, folder), planned.containsKey(part))));
     }
     private static String folderProblem(Context context, String problem) {
         return problem == null ? null : GameFolders.translate(GameLanguage.resolve("system", Locale.forLanguageTag(Launch.language(context))), problem);
     }
+    private static GameFolders.Addon addon(Context context, String distribution, String id) {
+        if ("modes".equals(id) && !GameFolders.xboxModesEnabled(Launch.option(context, "xbox_modes_enabled")))
+            return new GameFolders.Addon(id, null, false, false);
+        return new GameFolders.Addon(id, Launch.folder(context, distribution, id),
+            Launch.mounted(context, distribution, id), false);
+    }
+    static String launchProblem(Context context, String distribution, File game) {
+        return folderProblem(context, GameFolders.problem(game, ProfileStorage.profile(context),
+            context.getFilesDir().getParentFile(), Launch.mounted(context, distribution, "game"),
+            addon(context, distribution, "quarry"), addon(context, distribution, "modes")));
+    }
     @Override public void prepare(Context context, String distribution, Intent intent) {
-        String problem = folderProblem(context, GameFolders.problem(Launch.folder(context, distribution, "game"), ProfileStorage.profile(context),
-            context.getFilesDir().getParentFile(), Launch.folder(context, distribution, "quarry"), Launch.mounted(context, distribution, "game"), Launch.mounted(context, distribution, "quarry")));
+        String problem = launchProblem(context, distribution, Launch.folder(context, distribution, "game"));
         if (problem != null) throw new IllegalStateException(problem);
         intent.putExtra("launcherFpsLimit", GameActivity.parseFps(Launch.option(context, "fps_limit")));
         intent.putExtra("graphicsQuality", Integer.parseInt(PortOptions.value(context, "graphics_quality")));

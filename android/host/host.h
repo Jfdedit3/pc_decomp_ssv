@@ -33,6 +33,7 @@ void ss_thread_guest_role(void);
 
 void port_fps_set_target(int fps);
 int port_fps_target(void);
+int port_fps_effective(void);
 void port_fps_set_host_ticks(int enabled);
 int port_fps_scheduler_active(void);
 void port_fps_present(void);

@@ -11,7 +11,8 @@ public final class GasCruiseCheck {
     }
     public static void main(String[] args) {
         GasCruise gas = new GasCruise(); lock(gas);
-        gas.brakeDown(); check(!gas.locked(), "brake while locked"); gas.brakeUp();
+        gas.brakeDown(); check(gas.locked(), "brake preserves lock"); gas.brakeUp();
+        check(gas.locked(), "automatic gas returns when the brake is released");
         gas.cancel(); gas.down(0, 0); gas.up(0, 251, true); gas.down(0, 300);
         check(!gas.up(0, 400, true) && !gas.locked(), "slow first tap");
         gas.cancel(); first(gas); gas.down(0, 401);
@@ -27,8 +28,13 @@ public final class GasCruiseCheck {
         gas.cancel(); first(gas); gas.down(0, 200); gas.brakeDown();
         gas.up(0, 250, true); check(!gas.locked(), "second finger brake prevents lock");
         gas.brakeUp(); gas.cancel(); lock(gas); gas.down(0, 400); gas.brakeDown();
-        check(!gas.locked(), "second finger brake unlocks immediately"); gas.up(0, 450, true);
-        check(!gas.locked(), "gas up cannot relock after brake");
+        check(gas.locked(), "second finger brake preserves lock"); gas.up(0, 450, true);
+        gas.brakeUp();
+        check(!gas.locked(), "explicit gas tap still unlocks during braking");
+        gas.cancel(); gas.brakeDown(); gas.brakeDown(); gas.brakeUp();
+        first(gas); gas.down(0, 200); gas.up(0, 300, true);
+        check(!gas.locked(), "second brake finger still prevents a new lock");
+        gas.brakeUp(); lock(gas);
         gas.cancel(); gas.down(0, 0); gas.up(0, 250, true); gas.down(0, 550);
         check(gas.up(0, 800, true), "inclusive timing boundaries");
         gas.cancel(); first(gas); gas.down(0, 200); gas.up(0, 250, false);

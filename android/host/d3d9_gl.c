@@ -294,16 +294,22 @@ static double limiter_period_seconds(float fps, uint32_t refresh)
     return seconds;
 }
 
+static float effective_frame_limit(void)
+{
+    float configured = atomic_load(&frame_limit);
+    return configured > 60.0f ? (float)port_fps_effective() : configured;
+}
+
 static int effective_swap_interval(void)
 {
-    if (atomic_load(&frame_limit) == 60.0f) {
+    if (effective_frame_limit() == 60.0f) {
         uint32_t refresh = display_refresh();
         double ratio = (double)refresh / 60.0;
         int multiple = (int)lround(ratio);
         if (multiple >= 1 && fabs(ratio - multiple) <= 0.03 * multiple) return multiple;
         return 1;
     }
-    return egl_swap_interval || limiter_paces_display(atomic_load(&frame_limit), display_refresh()) ? 1 : 0;
+    return egl_swap_interval || limiter_paces_display(effective_frame_limit(), display_refresh()) ? 1 : 0;
 }
 
 /* A limit that is an exact fraction of the display rate (60 FPS on a 120 Hz
@@ -345,15 +351,23 @@ static void schedule_presentation(int swap)
         if (extensions && strstr(extensions, "EGL_ANDROID_presentation_time"))
             egl_presentation_time = (presentation_time_fn)eglGetProcAddress("eglPresentationTimeANDROID");
     }
-    unsigned k = egl_presentation_time && swap == 1 ? presentation_cadence(atomic_load(&frame_limit), display_refresh()) : 0;
-    if (!k) { present_target_ns = 0; return; }
-    uint64_t period = (uint64_t)(1e9 / (double)atomic_load(&frame_limit)), now = void_perf_now_ns();
+    float fps = effective_frame_limit();
+    uint32_t refresh = display_refresh();
+    /* On a fixed 120 Hz screen a 90 FPS stream spans four refreshes every
+     * three pictures. Give the compositor regular 11.11 ms timestamps
+     * instead of rounding the stream to an integer refresh interval. */
+    unsigned k = presentation_cadence(fps, refresh);
+    if (!egl_presentation_time || swap != 1 || (!k && !(fps > 60 && refresh > fps))) {
+        present_target_ns = 0;
+        return;
+    }
+    uint64_t period = (uint64_t)(1e9 / (double)fps), now = void_perf_now_ns();
     uint64_t target = present_target_ns + period;
     /* Start over after a stall, a resume or a cadence change: one period ahead
      * leaves the GPU a frame of time, and the cadence then keeps its phase. */
     if (!present_target_ns || target < now + period / 4 || target > now + 3 * period) {
         if (!present_target_ns)
-            void_log("[gl] presentation times every %u refreshes (%.3f ms)", k, (double)period / 1e6);
+            void_log("[gl] presentation times %.3f ms (%.0f FPS on %u Hz)", (double)period / 1e6, fps, refresh);
         target = now + period;
     }
     if (egl_presentation_time(egl_display, egl_surface, (EGLnsecsANDROID)target)) present_target_ns = target;
@@ -798,11 +812,11 @@ static int gl_init(void)
 
 static void run_gl_init(void *ok) { *(int *)ok = gl_init(); }
 
-/* Port frame limits (android_main.c port_fps_allowed): 30, 40, 45, 50, 60; anything else is 60. */
+/* Port frame limits (android_main.c port_fps_allowed): 30, 40, 45, 50, 60, 75, 90, 120; anything else is 60. */
 static float gl_fps_allowed(float fps)
 {
     float r = roundf(fps);
-    if (fabsf(fps - r) < .01f && (r == 30.0f || r == 40.0f || r == 45.0f || r == 50.0f || r == 60.0f)) return r;
+    if (fabsf(fps - r) < .01f && (r == 30.0f || r == 40.0f || r == 45.0f || r == 50.0f || r == 60.0f || r == 75.0f || r == 90.0f || r == 120.0f)) return r;
     return 60.0f;
 }
 
@@ -835,7 +849,7 @@ static void run_present_interval(void *args)
 {
     egl_swap_interval = *(const int *)args;
     egl_swap_applied = -1;   /* applied before the next swap, with the current limit and display rate */
-    void_log("[gl] frame limit %.0f, game swap interval %d", atomic_load(&frame_limit), egl_swap_interval);
+    void_log("[gl] frame limit %.0f, game swap interval %d", effective_frame_limit(), egl_swap_interval);
 }
 
 void d3d_gl_set_present_interval(uint32_t interval)
@@ -5243,14 +5257,14 @@ void d3d_gl_set_frame_rate(float fps)
 
 float d3d_gl_frame_rate(void)
 {
-    return atomic_load(&frame_limit);
+    return effective_frame_limit();
 }
 
 /* Present commits its GL/frame state first; audio and other guest threads may
  * run during the deadline wait without changing the simulation clock. */
 void d3d_gl_frame_pace(void)
 {
-    float fps = atomic_load(&frame_limit);
+    float fps = effective_frame_limit();
     if (atomic_exchange(&pace_restart, 0)) frame_deadline_ns = 0;
     if (!window_mode || !atomic_load(&surface_live) || fps <= 0.0f) {
         frame_deadline_ns = 0;
@@ -5810,7 +5824,7 @@ static void gl_present(d3d_device *dev)
         if (swap != egl_swap_applied) {
             if (eglSwapInterval(egl_display, swap))
                 void_log("[gl] EGL swap interval %d (game asked %d; frame limit %.3f, display %u Hz)", swap,
-                    egl_swap_interval, atomic_load(&frame_limit), display_refresh());
+                    egl_swap_interval, effective_frame_limit(), display_refresh());
             else void_log("[gl] swap interval %d rejected: %04X", swap, eglGetError());
             egl_swap_applied = swap;
         }

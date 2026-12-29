@@ -232,6 +232,28 @@ def hook_camera(address, text):
     return text
 
 
+def hook_screen_particles(text):
+    """Use the bound picture for both viewport calls of the late particle pass."""
+    head = "void sub_004B6100(void) {"
+    if head not in text:
+        return text
+    begin = text.index(head)
+    end = text.index("\n}", begin)
+    marker = "/* 0x004B6134: mov edi, dword ptr [eax] */"
+    if text.count(marker, begin, end) != 1:
+        raise ValueError("screen particles: GBuffer_RT lookup changed")
+    at = text.index("\n", text.index(marker, begin, end), end) + 1
+    # 004B871A has already bound the finished picture. 00513B83 records it at
+    # display+1c, also the default of 00793930. GBuffer_RT can be smaller.
+    # Keep each player's original normalized rectangle, including split screen.
+    newline = "\r\n" if text[at - 2:at] == "\r\n" else "\n"
+    code = ("    { uint32_t target = MEM32(MEM32(0xD57DA8) + 0x1C);"
+            " if (target) edi = target; }" + newline)
+    if text.startswith(code, at):
+        return text
+    return text[:at] + code + text[at:]
+
+
 def hook_scene(address, text):
     """The 3D picture has a size of its own, the finished picture the screen's (ss_scene.c)."""
     import re
@@ -267,7 +289,7 @@ def hook_scene(address, text):
                              ("ss_scene_second", "extern uint32_t ss_scene_second(uint32_t, uint32_t, uint32_t);\n")):
             if found and name in call and extern not in text:
                 text = text.replace('#include "functions.h"\n', '#include "functions.h"\n' + extern, 1)
-    return text
+    return hook_screen_particles(text)
 
 
 HOST_HOOKS = [("splitsecond", 0, adapt_livery), ("splitsecond", 0, adapt_havok_native), ("splitsecond", 0, adapt_native_lib), ("splitsecond", 0, hook_intro_skip), ("splitsecond", 0, hook_menu_touch), ("splitsecond", 0, hook_camera), ("splitsecond", 0, hook_scene), ("splitsecond", 0, hook_ai_fps),

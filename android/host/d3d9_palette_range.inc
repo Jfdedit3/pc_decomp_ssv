@@ -17,7 +17,7 @@ static const palette_input *palette_input_find(uint64_t key)
     return palette_input_lookup(palette_inputs,sizeof palette_inputs/sizeof palette_inputs[0],key);
 }
 typedef struct palette_range {
-    uint32_t offset, stride, first, last, type, component;
+    uint32_t offset, stride, first, last, type, lanes;
     uint64_t layout_key, vertices_key;
     uint32_t needed;
     unsigned valid, dirty, fault;
@@ -95,12 +95,14 @@ static void palette_range_scan(d3d_buffer *b, palette_range *r)
     palette_scan_used+=(uint32_t)count; palette_stats.range_vertices+=count;
     const uint8_t *src=(const uint8_t *)GPTR(BUF_RT(b)->rt_shadow)+r->offset;
     for (uint32_t i=r->first;;++i) {
-        float f=palette_component(src+(size_t)i*r->stride,r->type,r->component);
-        if (!isfinite(f)) r->fault |= 1;
-        else {
-            if (f<r->lo) r->lo=f;
-            if (f>r->hi) r->hi=f;
-            if (fabsf(f-roundf(f))>0.001f) r->fault |= 2;
+        for (unsigned j=0;j<4;++j) if (r->lanes & (1u<<j)) {
+            float f=palette_component(src+(size_t)i*r->stride,r->type,j);
+            if (!isfinite(f)) r->fault |= 1;
+            else {
+                if (f<r->lo) r->lo=f;
+                if (f>r->hi) r->hi=f;
+                if (fabsf(f-roundf(f))>0.001f) r->fault |= 2;
+            }
         }
         if (i==r->last) break;
     }
@@ -124,12 +126,13 @@ void d3d_palette_mesh(d3d_device *d, uint64_t shader, uint32_t first, uint32_t l
     uint32_t offset=d->st.stream_offset[e->stream]+e->offset, stride=d->st.stream_stride[e->stream];
     if (offset<d->st.stream_offset[e->stream]) { ++palette_stats.unchecked; return; }
     uint64_t layout_key=((uint64_t)offset<<32)|stride, vertices_key=((uint64_t)first<<32)|last;
+    uint32_t lanes=input->influences>1 ? (1u<<input->influences)-1 : 1u<<input->component;
     palette_range *r=&pb->ranges[pb->recent];
-    if (!r->valid || r->layout_key!=layout_key || r->vertices_key!=vertices_key || r->type!=e->type || r->component!=input->component) {
+    if (!r->valid || r->layout_key!=layout_key || r->vertices_key!=vertices_key || r->type!=e->type || r->lanes!=lanes) {
         r=NULL;
         for (unsigned i=0;i<32;++i) {
             palette_range *c=&pb->ranges[i];
-            if (c->valid && c->layout_key==layout_key && c->vertices_key==vertices_key && c->type==e->type && c->component==input->component) { r=c; pb->recent=i; break; }
+            if (c->valid && c->layout_key==layout_key && c->vertices_key==vertices_key && c->type==e->type && c->lanes==lanes) { r=c; pb->recent=i; break; }
         }
     }
     if (!r) {
@@ -141,7 +144,7 @@ void d3d_palette_mesh(d3d_device *d, uint64_t shader, uint32_t first, uint32_t l
             pb->recent=i;
         } else pb->recent=pb->replace++;
         r=&pb->ranges[pb->recent];
-        *r=(palette_range){.offset=offset,.stride=stride,.first=first,.last=last,.type=e->type,.component=input->component,
+        *r=(palette_range){.offset=offset,.stride=stride,.first=first,.last=last,.type=e->type,.lanes=lanes,
             .layout_key=layout_key,.vertices_key=vertices_key,.valid=1,.dirty=1};
     }
     if (r->dirty) palette_range_scan(b,r);
@@ -151,8 +154,8 @@ void d3d_palette_mesh(d3d_device *d, uint64_t shader, uint32_t first, uint32_t l
     ++palette_stats.index_bad;
     if (palette_stats.range_logged<8) {
         ++palette_stats.range_logged;
-        void_log("[palette-index] frame=%u texture=%08X width=%u matrices=%u upload_frame=%u vb=%08X vb_bytes=%u stream=%u offset=%u stride=%u type=%u usage_index=%u component=%u first=%u last=%u piece_min=%.9g piece_max=%.9g fault=%u envelope=1",
-            d->frame,t->com.guest,t->width,t->width/3,p->frame,b->com.guest,b->size,e->stream,offset,stride,e->type,input->usage_index,input->component,
+        void_log("[palette-index] frame=%u texture=%08X width=%u matrices=%u upload_frame=%u vb=%08X vb_bytes=%u stream=%u offset=%u stride=%u type=%u usage_index=%u lanes=%u first=%u last=%u piece_min=%.9g piece_max=%.9g fault=%u envelope=1",
+            d->frame,t->com.guest,t->width,t->width/3,p->frame,b->com.guest,b->size,e->stream,offset,stride,e->type,input->usage_index,lanes,
             first,last,(double)r->lo,(double)r->hi,r->fault);
     }
 }

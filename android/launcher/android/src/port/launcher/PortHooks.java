@@ -17,8 +17,12 @@ public interface PortHooks {
     default void addLauncherActions(android.app.Activity activity, android.widget.LinearLayout parent) { }
     /** Hide dependent rows without changing the saved options. */
     default boolean optionVisible(Context context, String key) { return true; }
+    /** A choice requiring a device capability can be hidden without deleting its saved value. */
+    default boolean optionChoiceVisible(Context context, String key, String value) { return true; }
     /** Show values beside titles and move help into the picker in this section. */
     default boolean compactChoices(String section) { return false; }
+    /** Put the stock FPS toggle and its settings in their own card below the game options. */
+    default boolean performanceHudLast() { return false; }
     /** A reason an optional choice cannot be used yet; null when its files are available. */
     default String optionProblem(Context context, String key, String value) { return null; }
     /** The text of a value; a game can add what the value means on this phone (a size in pixels). */

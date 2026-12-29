@@ -330,7 +330,7 @@ def tip_checks(root, folder):
     program = r'''
 import java.util.*;
 class Texts {static final int ABOUT=80;}
-class Spec {static class Distribution {}}
+class Spec {static class Distribution {} static class Part {}}
 class Work {static boolean busy;static boolean busy(){return busy;}}
 class Storage {static boolean access=true;static boolean allFiles(Object c){return access;}}
 class HyperOs {
@@ -355,6 +355,14 @@ public class HyperOsTipCheck extends Activity {
     boolean autoLaunch(){++autoCalls;if(autoResult)finishAfterLaunch=true;return autoResult;}void playRequested(){++requestedCalls;}
     void showHyperOs(){++tips;}void hyperOsFailed(){++failed;}void checkRenderer(){++renderers;}
     int failureOffers;boolean rendererFailureOffer(){++failureOffers;return false;}
+    // test_first_archive.py runs the real picker. Here only model its start/focus contract.
+    Spec.Part firstArchive;int archiveOffers;
+    boolean firstArchiveOffer(){
+        if(firstArchive==null)return false;
+        if(!hasWindowFocus())return true;
+        firstArchive=null;autoLaunchPending=false;++archiveOffers;
+        return true;
+    }
     void refresh(int... sections){for(int s:sections)refreshed.add(s);}
 ''' + methods + r'''
     static HyperOsTipCheck start(){
@@ -390,6 +398,14 @@ public class HyperOsTipCheck extends Activity {
         c.onWindowFocusChanged(true);
         assert c.tips==1&&c.autoCalls==0&&c.renderers==1 : "the tip follows the focus, the start still waits";
         c.hyperOsClosed(false);assert c.autoCalls==1;
+        c=start();c.firstArchive=new Spec.Part();
+        assert !c.launchWhenReady()&&c.tips==1&&c.archiveOffers==0 : "the HyperOS tip comes first";
+        c.onWindowFocusChanged(false);c.hyperOsClosed(false);
+        assert c.archiveOffers==0&&c.autoLaunchPending&&c.autoCalls==0 : "wait for focus after the tip";
+        c.onWindowFocusChanged(true);
+        assert c.archiveOffers==1&&!c.autoLaunchPending&&c.autoCalls==0 : "the archive offer cancels autostart";
+        c.onWindowFocusChanged(false);c.onWindowFocusChanged(true);
+        assert c.archiveOffers==1&&c.autoCalls==0 : "no second offer or start after cancellation";
         /* autoLaunch itself refuses during work and without file access (autoResult false). */
         c=start();c.autoResult=false;Work.busy=true;
         assert !c.launchWhenReady()&&c.tips==0&&c.autoCalls==1&&c.hyperosPending : "never during work; the start decides as before";

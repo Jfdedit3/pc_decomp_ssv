@@ -705,6 +705,8 @@ void d3d_progpack_pump(void)
     if (program_dump_on()) return;         /* the dump sees programs in link_program, at their first draw */
     if (!pack_waiting_count) { last = 0; return; }
     uint64_t start = void_perf_now_ns(), wall = last ? start - last : 0, budget = wall > 70000000ull ? wall / 8 : 2000000ull;
+    int fps = port_fps_effective();
+    if (fps > 60) budget = budget * 60 / fps;
     last = start;
     uint32_t kept = 0, loaded = 0;
     for (uint32_t i = 0; i < pack_waiting_count; ++i) {

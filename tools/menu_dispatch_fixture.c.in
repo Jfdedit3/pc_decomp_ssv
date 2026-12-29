@@ -25,7 +25,26 @@ static uint32_t guest_pc(const char *p) {
 #define strlen(s) 0u
 #define strcmp(a,b) 1
 #define strrchr(s,c) NULL
-#define snprintf(dst,n,...) ((dst)[0]=0)
+#include <stdarg.h>
+/* Only the mock movie paths need formatting in this freestanding fixture. */
+static int snprintf(char *dst,size_t cap,const char *fmt,...)
+{
+    va_list ap; va_start(ap,fmt); size_t n=0;
+    for(;*fmt && n+1<cap;++fmt) {
+        if(*fmt!='%') { dst[n++]=*fmt; continue; }
+        ++fmt;
+        if(*fmt=='s') {
+            const char *s=va_arg(ap,const char *);
+            while(*s && n+1<cap) dst[n++]=*s++;
+        } else if(*fmt=='u') {
+            unsigned i=va_arg(ap,unsigned);
+            if(i<10) dst[n++]=(char)('0'+i);
+        } else break;
+    }
+    va_end(ap);
+    if(cap) dst[n]=0;
+    return (int)n;
+}
 #define fprintf(...) ((void)0)
 #define printf(...) ((void)0)
 #define abort() __builtin_trap()
@@ -84,7 +103,7 @@ void void_input_screen_size(int *w,int *h) { *w=2000; *h=1000; }
 int void_android_display_size(int *w,int *h) { void_input_screen_size(w,h); return 1; }
 static uint32_t void_call_guest_this(uint32_t, uint32_t, int, const uint32_t *);
 
-/* No movies or text entry. Pause page focus is observable without drawing. */
+/* Only the prompt strip and paint swatches have a synthetic movie. */
 enum { PG_NONE, PG_ENTRY=7, PG_ROWS=8, PT_ROW, PT_ENTRY, PT_SLIDER, IT_ACTION };
 #define PA ""
 static struct { int page, top[10], focus[10], view, n, list[10], made; } pg;
@@ -174,7 +193,7 @@ enum { FK_NONE, FK_ADD, FK_TEST, FK_CMP, CC_NE };
 #define recomp_cond(k,a,b,c) ((int32_t)((uint32_t)(a)+(uint32_t)(b))<0) /* 46D4FC, JS after ADD */
 static void invoke(uint32_t);
 #define RECOMP_ICALL(v) invoke(v)
-#define RECOMP_CALL(name) invoke((uint32_t)strtoul(#name+4,NULL,16))
+#define RECOMP_CALL(name) invoke((uint32_t)strtoul(&(#name)[4],NULL,16))
 
 @HANDLERS@
 @TAILS@
@@ -261,8 +280,41 @@ static void invoke(uint32_t va)
     }
     esp+=4+pop;
 }
+enum { PROMPT_ROOT=0x60000, PROMPT=0x61000, PROMPT_MAP=0x62000 };
+static int confirm_alpha,confirm_visible,bar_visible,bar_alpha,skew_start;
+static int path_is(const char *s)
+{
+    const char *p=(const char *)GPTR(UI_PATH);
+    while(*p && *p==*s) { ++p; ++s; }
+    return *p==*s;
+}
 static uint32_t void_call_guest_this(uint32_t va,uint32_t self,int n,const uint32_t *args)
 {
+    if(self==PROMPT_ROOT) {
+        double result=0;
+        if(n==2) {
+            if(path_is("main.bar_mc.buttonA_mc._alpha")) result=confirm_alpha;
+            else if(path_is("main.bar_mc.buttonA_mc._visible")) result=confirm_visible;
+            else if(path_is("main.bar_mc._visible")) result=bar_visible;
+            else if(path_is("main.bar_mc._alpha")) result=bar_alpha;
+            else if(path_is("main.barskew_mc.buttonSTART_mc._alpha")) result=skew_start;
+            else if(path_is("main.bar_mc.buttonB_mc._alpha") ||
+                    path_is("main.bar_mc.buttonX_mc._alpha")) result=100;
+            else return 0; /* undefined properties use the movie helper's default */
+        } else if(n==4) {
+            double x=value_number(UI_ARGS,0), y=value_number(UI_ARGS+16,0);
+            if(path_is("blackholder.swatch1.theSwatch.hitTest")) result=x>=460 && x<=540 && y>=720 && y<=760;
+            if(y>=880 && y<=940) {
+                if(path_is("main.bar_mc.buttonA_mc.hitTest")) result=x>=700 && x<=780;
+                if(path_is("main.barskew_mc.buttonSTART_mc.hitTest")) result=x>=700 && x<=780;
+                if(path_is("main.bar_mc.buttonB_mc.hitTest")) result=x>=530 && x<=600;
+                if(path_is("main.bar_mc.buttonX_mc.hitTest")) result=x>=300 && x<=360;
+            }
+        } else abort();
+        MEM32(UI_RET)=3;
+        memcpy(GPTR(UI_RET+8),&result,sizeof result);
+        return 1;
+    }
     uint32_t sp=esp;
     while(n) PUSH32(esp,args[--n]);
     ecx=self; invoke(va);
@@ -944,6 +996,86 @@ static void safe_back(void)
         CHECK(!leaves && !launches && !MEM32(SCREEN+576) && MEM32(SCREEN+420)==2);
     }
 }
+static uint32_t car_poll(int held)
+{
+    memset(GPTR(PADS),0,40);
+    if(held>=0) MEM8(PADS+held)=1;
+    poll_exit();
+    return pad_mask(PADS);
+}
+static uint32_t car_tap(float x,float y)
+{
+    const sample tap[]={S,D(x,y),U(x,y)};
+    SEND(tap);
+    return car_poll(-1);
+}
+static void car_selection(void)
+{
+    scenario="only the visible confirm prompt accepts the car";
+    for(int flat=0;flat<2;++flat) {
+        setup(flat?L_CAR:V_VEHICLE,0,0);
+        const unsigned field=flat?608:352;
+        if(flat) {
+            MEM32(FE+0x14)=1; MEM32(LAYERS+12)=SCREEN;
+            MEM32(SCREEN+0x58)=2;
+        }
+        MEM32(SCREEN+field)=1;
+        MEM32(SCREEN+(flat?612:312))=3;
+        MEM8(SCREEN+552)=1;
+        CHECK(!car_poll(-1));
+        CHECK(!car_tap(.5f,.5f) && !car_poll(-1));
+        MEM32(SCREEN+field)=0; CHECK(!car_tap(.1f,.5f));
+        MEM32(SCREEN+field)=2; CHECK(!car_tap(.9f,.5f));
+        MEM32(SCREEN+field)=1;
+        CHECK(car_tap(.1f,.5f)==UI_LEFT);
+        MEM32(SCREEN+field)=0; CHECK(!car_poll(-1));
+        CHECK(car_tap(.9f,.5f)==UI_RIGHT);
+        MEM32(SCREEN+field)=1; CHECK(!car_poll(-1));
+        const sample swipe[]={S,D(.50f,.5f),M(.24f,.5f),U(.24f,.5f)};
+        SEND(swipe); CHECK(car_poll(-1)==UI_RIGHT && !car_poll(-1));
+        CHECK(car_poll(0)==UI_A && car_poll(1)==UI_B);
+        MEM32(LAYERS+8)=PROMPT_MAP; MEM32(PROMPT_MAP)=PROMPT;
+        MEM32(PROMPT+0x68)=PROMPT_MAP+16; MEM32(PROMPT_MAP+20)=PROMPT_ROOT;
+        MEM32(PROMPT_ROOT)=0xC41CA4; MEM32(PROMPT_ROOT+56)=MEM32(PROMPT_ROOT+60)=1000;
+        MEMF(PROMPT_ROOT+112)=MEMF(PROMPT_ROOT+116)=1;
+        confirm_alpha=bar_alpha=100; confirm_visible=bar_visible=1;
+        CHECK(car_tap(.738f,.902f)==UI_A && !car_poll(-1));
+        CHECK(car_tap(.56f,.90f)==UI_B && car_tap(.33f,.90f)==UI_X);
+        CHECK(!(car_tap(.69f,.90f)&UI_A)); /* outside the art, inside the old proximity ring */
+        CHECK(!(car_tap(.74f,.85f)&UI_A));
+        confirm_alpha=0; CHECK(!(car_tap(.738f,.902f)&UI_A));
+        confirm_alpha=100; confirm_visible=0; CHECK(!(car_tap(.738f,.902f)&UI_A));
+        confirm_visible=1; bar_visible=0; CHECK(!(car_tap(.738f,.902f)&UI_A));
+        bar_visible=1; bar_alpha=0; CHECK(!(car_tap(.738f,.902f)&UI_A));
+        bar_alpha=100; confirm_alpha=0; skew_start=100;
+        CHECK(car_tap(.738f,.902f)==UI_START);
+        CHECK(!(car_tap(.69f,.90f)&UI_START));
+        skew_start=0; confirm_alpha=100;
+        const sample leave[]={S,D(.704f,.902f),U(.695f,.902f)};
+        SEND(leave); CHECK(!(car_poll(-1)&UI_A));
+        const sample enter[]={S,D(.695f,.902f),U(.704f,.902f)};
+        SEND(enter); CHECK(!(car_poll(-1)&UI_A));
+        const sample down[]={S,D(.738f,.902f)}, up[]={U(.738f,.902f)};
+        SEND(down); CHECK(!car_poll(-1)); confirm_alpha=0;
+        SEND(up); CHECK(!(car_poll(-1)&UI_A));
+        confirm_alpha=100;
+        if(!flat) {
+            MEM32(SCREEN+428)=PROMPT_MAP+16; MEM32(SCREEN+420)=2;
+            CHECK(car_tap(.50f,.74f)==UI_Y);
+            MEM32(SCREEN+416)=1; CHECK(!car_poll(-1));
+            MEM32(SCREEN+144)=1; MEM32(LAYERS+8)=0;
+            CHECK(!car_tap(.5f,.5f));
+        }
+        MEM32(NODE+148)=0; MEM32(FE+0x14)=0; MEM32(LAYERS+12)=0; MEM32(LAYERS+8)=0;
+        CHECK(!car_poll(-1));
+    }
+    setup(L_SEASON_EPISODE,0,0);
+    MEM32(FE+0x14)=1; MEM32(LAYERS+12)=SCREEN; MEM32(SCREEN+0x58)=2;
+    MEM32(SCREEN+536)=1; MEM32(SCREEN+544)=3;
+    CHECK(car_tap(.50f,.5f)==UI_A);
+    MEM32(NODE+148)=0; MEM32(FE+0x14)=0; MEM32(LAYERS+12)=0;
+    CHECK(!car_poll(-1));
+}
 int main(void)
 {
     for(exit_id=0;exit_id<2;++exit_id) for(clone_id=0;clone_id<3;++clone_id) {
@@ -963,6 +1095,7 @@ int main(void)
         group=11; event_accept();
         group=12; safe_back();
     }
+    group=6; car_selection();
     printf("cases=%d failed assertions=%d\n",cases,failures);
     return first_failure | (failed_groups<<16);
 }

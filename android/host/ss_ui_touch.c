@@ -325,9 +325,10 @@ static int clip_ring(const ui_map *m, const char *clip, float nx, float ny, floa
 }
 static uint32_t layer_wrapper(uint32_t layer) { return rd(layer + 0x68); }
 static uint32_t prompt_layer(void) { return rd(rd(rd(P_LAYERS) + 8)); }
+static int car_picker(uint32_t vt) { return vt == V_VEHICLE || vt == L_CAR; }
 
 /* Labelled buttons at the bottom. The bar fades its unused buttons to alpha 0. Returns the button, or 0; *visible = mask. */
-static uint32_t pick_prompt(float nx, float ny, uint32_t *visible)
+static uint32_t pick_prompt(float nx, float ny, uint32_t *visible, int choosing_car)
 {
     static const struct { const char *name; uint32_t bit; } b[5] = {{"buttonA_mc", UI_A}, {"buttonB_mc", UI_B}, {"buttonX_mc", UI_X},
         {"buttonY_mc", UI_Y}, {"buttonSTART_mc", UI_START}};
@@ -343,6 +344,17 @@ static uint32_t pick_prompt(float nx, float ny, uint32_t *visible)
         snprintf(alpha, sizeof alpha, "%s._visible", bars[s]);
         if (gfx_number(m.root, alpha, 1) == 0) continue;
         *visible |= b[i].bit;
+        if (choosing_car && (b[i].bit & (UI_A | UI_START))) {
+            /* A race starts only on the visible clip itself, never in the
+             * extra touch margin used for navigating the other prompts. */
+            snprintf(alpha, sizeof alpha, "%s._visible", path);
+            if (gfx_number(m.root, alpha, 1) == 0) continue;
+            snprintf(alpha, sizeof alpha, "%s._alpha", bars[s]);
+            if (gfx_number(m.root, alpha, 100) < 20) continue;
+            double x, y;
+            if (map_point(&m, nx, ny, &x, &y) && clip_hit(m.root, path, x, y)) return b[i].bit;
+            continue;
+        }
         int ring = clip_ring(&m, path, nx, ny, 5);
         /* nothing else lies beside the buttons in their own line: up to 13 mm more to the left or right */
         for (int side = 1; ring < 0 && ny > .86f && side <= 4; ++side) {
@@ -596,10 +608,6 @@ static uint32_t goal_step(void)
     int cur = goal.is_float ? (int)lrintf(rf(goal.index) * 20) : (int)rd(goal.index);
     if (goal.wrap && !goal.is_float && goal.wrap < 0) cur %= -goal.wrap;
     if (cur == goal.target) {
-        if (goal.accept && rd(goal.owner) == V_VEHICLE && !MEM8(goal.owner + 552)) {
-            if (++goal.still > 90) goal.active = 0;
-            return 0;
-        }
         goal.active = 0; return goal.accept;
     }
     if (!goal.is_float && row_focus(goal.owner, goal.index, goal.target)) return 0;
@@ -704,9 +712,10 @@ static int pause_row(uint32_t layer, float nx, float ny, ui_map *map)
 
 static ui_hit pick(float nx, float ny, uint32_t layer, uint32_t screen)
 {
-    ui_hit h = {0}; uint32_t visible = 0, key = pick_prompt(nx, ny, &visible);
+    ui_hit h = {0}; uint32_t visible = 0;
     uint32_t vt = layer ? rd(layer) : rd(screen);
     int popup = MEM32(P_POPUP) != 0xFFFFFFFFu;
+    uint32_t key = pick_prompt(nx, ny, &visible, !popup && car_picker(vt));
     if (film_on()) { h.kind = H_SKIP; h.key = UI_A; return h; }
     if (atomic_load(&ui_start_film)) { h.kind = H_SKIP; return h; }
     if (!popup && (vt == V_TITLE || vt == L_PRESS_START)) { h.kind = H_SKIP; h.key = UI_A | UI_START; return h; }
@@ -764,6 +773,7 @@ static ui_hit pick(float nx, float ny, uint32_t layer, uint32_t screen)
             h.target = (int)rd(screen + 352) + (nx < .22f ? -1 : nx > .78f ? 1 : 0);
             if (h.target < 0) h.target = 0;
             if (rd(screen + 312) && h.target >= (int)rd(screen + 312)) h.target = (int)rd(screen + 312) - 1;
+            if (h.target == (int)rd(screen + 352)) h.kind = H_NONE;
             return h;
         }
         return h;
@@ -799,6 +809,7 @@ static ui_hit pick(float nx, float ny, uint32_t layer, uint32_t screen)
             h.target = (int)rd(layer + (uint32_t)h.part) + (nx < .33f ? -1 : nx > .67f ? 1 : 0);
             int count = (int)rd(layer + (vt == L_CAR ? 612 : 544));
             h.target = count > 0 ? (int)fminf(fmaxf((float)h.target, 0), (float)(count - 1)) : 0;
+            if (vt == L_CAR && h.target == (int)rd(layer + 608)) h.kind = H_NONE;
             return h;
         }
         if (vt == L_DECAL) {
@@ -807,6 +818,7 @@ static ui_hit pick(float nx, float ny, uint32_t layer, uint32_t screen)
             return h;
         }
     }
+    if (!popup && car_picker(vt)) return h; /* transitioning without a prompt */
     /* Films, the title and boxes with one answer: anywhere. */
     if (visible && !(visible & (visible - 1))) { h.kind = H_KEY; h.key = visible; }
     else if (!visible) { h.kind = H_SKIP; h.key = UI_A | UI_START; }
@@ -929,7 +941,13 @@ static void activate(const ui_hit *h, uint32_t layer, uint32_t screen, uint32_t 
     void_log("[ui] tap %.3f %.3f on %s key=%03X target=%d (layer %08X screen %08X class %08X)", finger.x, finger.y, names[h->kind],
         h->key, h->target, layer, screen, rd(owner));
     switch (h->kind) {
-    case H_KEY: *press |= h->key; break;
+    case H_KEY:
+        if (car_picker(rd(owner)) && (h->key & (UI_A | UI_START)) && MEM32(P_POPUP) == 0xFFFFFFFFu) {
+            uint32_t visible;
+            if (pick_prompt(finger.x, finger.y, &visible, 1) != h->key) break;
+        }
+        *press |= h->key;
+        break;
     case H_SKIP:
         *press |= h->key;
         if (film_on()) film_skip = 1;
@@ -969,7 +987,11 @@ static void activate(const ui_hit *h, uint32_t layer, uint32_t screen, uint32_t 
             if (h->focused && h->target >= 0 && h->target < pg.n && pg_items[pg.list[h->target]].type == IT_ACTION) pg_activate(pg.list[h->target]);
         } else pg_tap(h->part, h->target);
         break;
-    case H_CAR: goal_index(owner, owner + (uint32_t)h->part, h->target, 0, UI_LEFT, UI_RIGHT, h->focused ? UI_A : 0); break;
+    case H_CAR:
+        /* The episode carousel also uses H_CAR and accepts a focused item. */
+        goal_index(owner, owner + (uint32_t)h->part, h->target, 0, UI_LEFT, UI_RIGHT,
+                   rd(owner) == L_SEASON_EPISODE && h->focused ? UI_A : 0);
+        break;
     case H_SLIDER: case H_SWATCH: drag_value(screen); break;
     case H_TEXT: text_row = h->target; atomic_store(&ui_keyboard, ((atomic_load(&ui_keyboard) >> 1) + 1) << 1 | text_row); break;
     case H_UNBIND: leave_capture(); break;

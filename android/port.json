@@ -13,7 +13,7 @@
     "allFilesAccess": true,
     "sharedUserData": true,
     "downloadArchivePrefix": "split-second-game-data-md5_",
-    "performanceHud": false,
+    "performanceHud": true,
     "autoLaunch": false,
     "processes": {
       "launcher": ":launcher"
@@ -44,7 +44,7 @@
     {
       "id": "splitsecond",
       "title": "Split/Second",
-      "version": "0.2-dev",
+      "version": "0.3-dev",
       "activity": "org.splitsecond.port.GameActivity",
       "intro": {"default": true},
       "renderers": [
@@ -108,6 +108,46 @@
             "data/Nem_QuarryPowerplays.ark": 921728,
             "data/audio/release/locales/quarry/quarry_Streamed.fsb": 4262272
           }
+        },
+        {
+          "id": "modes",
+          "enabledOption": "xbox_modes_enabled",
+          "firstArchiveOffer": {"en": "Choose the ZIP archive with the extra Xbox 360 modes.\n\nYou can also install them later. Open Game files, tap “ZIP archive…” and select the modes ZIP file.", "ru": "Выберите ZIP-архив с дополнительными режимами Xbox 360.\n\nУстановить режимы можно и позже. В разделе «Файлы игры» нажмите «ZIP-архив…» и выберите архив с данными режимов.", "de": "Wähle das ZIP-Archiv mit den zusätzlichen Xbox 360-Spielmodi aus.\n\nDu kannst die Modi auch später installieren. Wähle dazu unter „Spieldateien“ das ZIP-Archiv mit den Modi aus.", "pl": "Wybierz archiwum ZIP z dodatkowymi trybami z Xbox 360.\n\nTryby możesz zainstalować również później. W sekcji „Pliki gry” wybierz archiwum ZIP z danymi trybów.", "fr": "Sélectionnez le fichier ZIP des modes supplémentaires de la Xbox 360.\n\nVous pourrez aussi les installer plus tard en sélectionnant ce fichier ZIP dans « Fichiers du jeu ».", "it": "Scegli l’archivio ZIP delle modalità aggiuntive per Xbox 360.\n\nPuoi installarle anche in seguito scegliendo l’archivio ZIP nella sezione «File di gioco».", "es": "Elige el archivo ZIP con los modos adicionales de Xbox 360.\n\nTambién podrás instalarlos más tarde seleccionando el archivo ZIP en «Archivos del juego»."},
+          "title": {"en": "Extra modes (Deadline, Survival Race, Onslaught)", "ru": "Дополнительные режимы (Deadline, Survival Race, Onslaught)", "de": "Zusätzliche Spielmodi (Deadline, Survival Race, Onslaught)", "pl": "Dodatkowe tryby gry (Deadline, Survival Race, Onslaught)", "fr": "Modes supplémentaires (Deadline, Survival Race, Onslaught)", "it": "Modalità aggiuntive (Deadline, Survival Race, Onslaught)", "es": "Modos adicionales (Deadline, Survival Race, Onslaught)"},
+          "folder": "{storage}/game",
+          "mount": true,
+          "optional": true,
+          "marker": "modes/deadline.bin",
+          "required": [
+            "modes/deadline.bin",
+            "data/audio/release/menu/dlcmenu.fev",
+            "data/audio/release/menu/dlcmenu.fsb",
+            "data/modes/audio/3wavesleft.wav",
+            "data/modes/audio/kingoftheair_intro.wav",
+            "data/modes/audio/nemesisrace_intro.wav",
+            "data/modes/audio/blue_barrel_8.wav",
+            "data/modes/audio/blue_barrel_9.wav"
+          ],
+          "needed": [
+            "modes/deadline.bin",
+            "data/audio/release/menu/dlcmenu.fev",
+            "data/audio/release/menu/dlcmenu.fsb",
+            "data/modes/audio/3wavesleft.wav",
+            "data/modes/audio/kingoftheair_intro.wav",
+            "data/modes/audio/nemesisrace_intro.wav",
+            "data/modes/audio/blue_barrel_8.wav",
+            "data/modes/audio/blue_barrel_9.wav"
+          ],
+          "sizes": {
+            "modes/deadline.bin": 9428,
+            "data/audio/release/menu/dlcmenu.fev": 3842,
+            "data/audio/release/menu/dlcmenu.fsb": 979552,
+            "data/modes/audio/3wavesleft.wav": 390700,
+            "data/modes/audio/kingoftheair_intro.wav": 1977900,
+            "data/modes/audio/nemesisrace_intro.wav": 1733164,
+            "data/modes/audio/blue_barrel_8.wav": 94252,
+            "data/modes/audio/blue_barrel_9.wav": 78380
+          }
         }
       ]
     }
@@ -153,7 +193,7 @@
     ]
   },
   "hints": {
-    "gameFiles": {"en": "Choose the folder of the PC game. The Quarry add-on is part of this copy: its line only shows whether its files are there.", "ru": "Выберите папку с игрой для ПК. Дополнение Quarry входит в эту копию: его строка лишь показывает, на месте ли файлы.", "de": "Wähle den Ordner des PC-Spiels. Die Erweiterung Quarry gehört zu dieser Kopie; ihre Zeile zeigt nur, ob die Dateien da sind.", "pl": "Wskaż folder gry na PC. Dodatek Quarry jest częścią tej kopii: jego wiersz pokazuje tylko, czy pliki są na miejscu.", "fr": "Choisissez le dossier du jeu PC. L’extension Quarry fait partie de cette copie : sa ligne indique seulement si ses fichiers sont là.", "it": "Scegli la cartella del gioco per PC. L’espansione Quarry fa parte di questa copia: la sua riga indica solo se i file ci sono.", "es": "Elige la carpeta del juego de PC. El contenido Quarry forma parte de esta copia: su línea solo indica si están sus archivos."},
+    "gameFiles": {"en": "Choose the PC game folder. You can turn Quarry off in game settings. A separate archive adds three optional game modes.", "ru": "Выберите папку с игрой для ПК. Quarry можно отключить в настройках игры. Отдельный архив добавляет три режима игры.", "de": "Wähle den Ordner des PC-Spiels. Quarry lässt sich in den Spieleinstellungen deaktivieren. Ein separates Archiv fügt drei optionale Spielmodi hinzu.", "pl": "Wybierz folder gry na PC. Quarry można wyłączyć w ustawieniach gry. Osobne archiwum dodaje trzy opcjonalne tryby gry.", "fr": "Choisissez le dossier du jeu PC. Vous pouvez désactiver Quarry dans les paramètres du jeu. Une archive séparée ajoute trois modes de jeu facultatifs.", "it": "Scegli la cartella del gioco per PC. Puoi disattivare Quarry nelle impostazioni di gioco. Un archivio separato aggiunge tre modalità di gioco facoltative.", "es": "Elige la carpeta del juego de PC. Puedes desactivar Quarry en los ajustes del juego. Un archivo aparte añade tres modos de juego opcionales."},
     "options": {"en": "Set steering and touch controls in the game.", "ru": "Руль и экранные кнопки настраиваются в игре.", "de": "Lenkung und Bildschirmtasten stellst du im Spiel ein.", "pl": "Sterowanie i przyciski ekranowe ustawisz w grze.", "fr": "Réglez la direction et les commandes tactiles en jeu.", "it": "Regola sterzo e comandi touch nel gioco.", "es": "Configura la dirección y los controles táctiles en el juego."}
   },
   "sections": [
@@ -180,7 +220,10 @@
         {"value": "40", "title": "40"},
         {"value": "45", "title": "45"},
         {"value": "50", "title": "50"},
-        {"value": "60", "title": {"en": "60 (smoothest)", "ru": "60 (самое плавное)", "de": "60 (am flüssigsten)", "pl": "60 (najpłynniej)", "fr": "60 (le plus fluide)", "it": "60 (il più fluido)", "es": "60 (lo más fluido)"}}
+        {"value": "60", "title": {"en": "60 (default)", "ru": "60 (по умолчанию)", "de": "60 (Standard)", "pl": "60 (domyślnie)", "fr": "60 (par défaut)", "it": "60 (predefinito)", "es": "60 (predeterminado)"}},
+        {"value": "75", "title": "75", "hint": {"en": "Solo races only. Restart the game to apply.", "ru": "Только в одиночных гонках. После изменения перезапустите игру.", "de": "Nur für Einzelrennen. Starte das Spiel nach der Änderung neu.", "pl": "Tylko w wyścigach dla jednego gracza. Uruchom grę ponownie po zmianie.", "fr": "En course solo uniquement. Redémarrez le jeu après ce changement.", "it": "Solo per le gare in singolo. Riavvia il gioco dopo la modifica.", "es": "Solo en carreras individuales. Reinicia el juego tras cambiar este ajuste."}},
+        {"value": "90", "title": "90", "hint": {"en": "Solo races only. Restart the game to apply.", "ru": "Только в одиночных гонках. После изменения перезапустите игру.", "de": "Nur für Einzelrennen. Starte das Spiel nach der Änderung neu.", "pl": "Tylko w wyścigach dla jednego gracza. Uruchom grę ponownie po zmianie.", "fr": "En course solo uniquement. Redémarrez le jeu après ce changement.", "it": "Solo per le gare in singolo. Riavvia il gioco dopo la modifica.", "es": "Solo en carreras individuales. Reinicia el juego tras cambiar este ajuste."}},
+        {"value": "120", "title": "120", "hint": {"en": "Solo races only. Restart the game to apply.", "ru": "Только в одиночных гонках. После изменения перезапустите игру.", "de": "Nur für Einzelrennen. Starte das Spiel nach der Änderung neu.", "pl": "Tylko w wyścigach dla jednego gracza. Uruchom grę ponownie po zmianie.", "fr": "En course solo uniquement. Redémarrez le jeu après ce changement.", "it": "Solo per le gare in singolo. Riavvia il gioco dopo la modifica.", "es": "Solo en carreras individuales. Reinicia el juego tras cambiar este ajuste."}}
       ]
     },
     {
@@ -374,6 +417,16 @@
       ]
     },
     {
+      "key": "quarry_enabled", "type": "bool", "default": "1", "section": "game", "live": false,
+      "title": {"en": "Quarry add-on", "ru": "Дополнение Quarry", "de": "Erweiterung Quarry", "pl": "Dodatek Quarry", "fr": "Extension Quarry", "it": "Espansione Quarry", "es": "Contenido Quarry"},
+      "hint": {"en": "Turn off to hide Quarry, Minepit Park and 11 bonus cars on the next start. Files and progress are kept.", "ru": "Выключите, чтобы при следующем запуске скрыть Quarry, Minepit Park и 11 бонусных машин. Файлы и прогресс сохранятся.", "de": "Ausblenden von Quarry, Minepit Park und 11 Bonusautos ab dem nächsten Start. Dateien und Fortschritt bleiben erhalten.", "pl": "Wyłącz, aby po ponownym uruchomieniu ukryć Quarry, Minepit Park i 11 dodatkowych aut. Pliki i postępy zostaną zachowane.", "fr": "Désactivez pour masquer Quarry, Minepit Park et 11 voitures bonus au prochain lancement. Fichiers et progression conservés.", "it": "Disattiva per nascondere Quarry, Minepit Park e 11 auto bonus al prossimo avvio. File e progressi vengono conservati.", "es": "Desactiva para ocultar Quarry, Minepit Park y 11 coches adicionales al reiniciar. Se conservan los archivos y el progreso."}
+    },
+    {
+      "key": "xbox_modes_enabled", "type": "bool", "default": "1", "section": "game", "live": false,
+      "title": {"en": "Xbox 360 modes", "ru": "Режимы Xbox 360", "de": "Xbox 360-Spielmodi", "pl": "Tryby z Xbox 360", "fr": "Modes Xbox 360", "it": "Modalità Xbox 360", "es": "Modos de Xbox 360"},
+      "hint": {"en": "Turn off to hide all three extra modes on the next start. Files and progress are kept.", "ru": "Выключите, чтобы при следующем запуске скрыть три дополнительных режима. Файлы и прогресс сохранятся.", "de": "Blendet die drei zusätzlichen Modi ab dem nächsten Start aus. Dateien und Fortschritt bleiben erhalten.", "pl": "Wyłącz, aby po ponownym uruchomieniu ukryć trzy dodatkowe tryby. Pliki i postępy zostaną zachowane.", "fr": "Désactivez pour masquer les trois modes supplémentaires au prochain lancement. Fichiers et progression conservés.", "it": "Disattiva per nascondere le tre modalità aggiuntive al prossimo avvio. File e progressi vengono conservati.", "es": "Desactiva para ocultar los tres modos adicionales al reiniciar. Se conservan los archivos y el progreso."}
+    },
+    {
       "key": "game_language", "type": "choice", "default": "system", "section": "game", "live": false,
       "title": {"en": "Language of the game", "ru": "Язык игры", "de": "Sprache des Spiels", "pl": "Język gry", "fr": "Langue du jeu", "it": "Lingua del gioco", "es": "Idioma del juego"},
       "short": {"en": "Language", "ru": "Язык", "de": "Sprache", "pl": "Język", "fr": "Langue", "it": "Lingua", "es": "Idioma"},
@@ -403,7 +456,9 @@
         {"value": "0", "title": {"en": "Immersive (no buttons)", "ru": "Иммерсивная (без кнопок)", "de": "Immersiv (ohne Tasten)", "pl": "Immersyjny (bez przycisków)", "fr": "Immersive (sans boutons)", "it": "Immersiva (senza pulsanti)", "es": "Inmersiva (sin botones)"},
          "hint": {"en": "The gas is always on. Touch the screen: brake. Tap the game's icons or the bar: power play.", "ru": "Газ нажат всегда. Касание экрана: тормоз. Касание значков игры или полосы: выброс силы.", "de": "Das Gas ist immer an. Bildschirm berühren: Bremse. Symbole des Spiels oder die Leiste antippen: Powerplay.", "pl": "Gaz jest zawsze wciśnięty. Dotknięcie ekranu: hamulec. Dotknięcie ikon gry lub paska: pokaz siły.", "fr": "L’accélérateur est toujours enfoncé. Toucher l’écran : frein. Icônes du jeu ou barre : attaque pyro.", "it": "L’acceleratore è sempre premuto. Tocco sullo schermo: freno. Icone del gioco o barra: Power Play.", "es": "El acelerador va siempre pisado. Tocar la pantalla: freno. Iconos del juego o barra: jugada."}},
         {"value": "1", "title": {"en": "Classic (buttons)", "ru": "Классическая (кнопки)", "de": "Klassisch (Tasten)", "pl": "Klasyczny (przyciski)", "fr": "Classique (boutons)", "it": "Classica (pulsanti)", "es": "Clásica (botones)"},
-         "hint": {"en": "Buttons for gas, brake, steering and power plays. You can move them.", "ru": "Кнопки газа, тормоза, руления и выброса силы. Их можно расставить по-своему.", "de": "Tasten für Gas, Bremse, Lenkung und Powerplays. Du kannst sie verschieben.", "pl": "Przyciski gazu, hamulca, skrętu i pokazów siły. Można je przestawiać.", "fr": "Boutons pour l’accélérateur, le frein, la direction et les attaques pyro. Vous pouvez les déplacer.", "it": "Pulsanti per acceleratore, freno, sterzo e Power Play. Si possono spostare.", "es": "Botones de acelerador, freno, dirección y jugadas. Se pueden mover."}}
+         "hint": {"en": "Buttons for gas, brake, steering and power plays. You can move them.", "ru": "Кнопки газа, тормоза, руления и выброса силы. Их можно расставить по-своему.", "de": "Tasten für Gas, Bremse, Lenkung und Powerplays. Du kannst sie verschieben.", "pl": "Przyciski gazu, hamulca, skrętu i pokazów siły. Można je przestawiać.", "fr": "Boutons pour l’accélérateur, le frein, la direction et les attaques pyro. Vous pouvez les déplacer.", "it": "Pulsanti per acceleratore, freno, sterzo e Power Play. Si possono spostare.", "es": "Botones de acelerador, freno, dirección y jugadas. Se pueden mover."}},
+        {"value": "2", "title": {"en": "Arrows + auto gas", "ru": "Стрелки и автогаз", "de": "Pfeile und Auto-Gas", "pl": "Strzałki i automatyczny gaz", "fr": "Flèches et accélération auto", "it": "Frecce e gas automatico", "es": "Flechas y gas automático"},
+         "hint": {"en": "Steer with the arrows and hold Brake to slow down. Gas resumes after braking or drifting.", "ru": "Рулите стрелками. Удерживайте тормоз, чтобы замедлиться. После торможения или дрифта газ вернётся сам.", "de": "Mit den Pfeilen lenken und zum Bremsen die Bremse halten. Nach dem Bremsen oder Driften gibt das Auto wieder Gas.", "pl": "Steruj strzałkami. Przytrzymaj hamulec, aby zwolnić. Po hamowaniu lub drifcie gaz wraca automatycznie.", "fr": "Dirigez avec les flèches et maintenez le frein pour ralentir. La voiture accélère à nouveau après un freinage ou un dérapage.", "it": "Sterza con le frecce e tieni premuto il freno per rallentare. Dopo la frenata o la derapata, l’auto accelera di nuovo.", "es": "Gira con las flechas y mantén pulsado el freno para reducir la velocidad. El coche vuelve a acelerar tras frenar o derrapar."}}
       ]
     },
     {
@@ -424,19 +479,19 @@
       "hint": {"en": "While steering, tap the touch brake for a short drift pulse. Hold for full braking.", "ru": "В повороте коротко коснитесь сенсорного тормоза для дрифта. Удерживайте палец для полного торможения.", "de": "Tippe beim Lenken kurz auf die Touch-Bremse für einen Driftimpuls. Halte sie zum vollen Bremsen.", "pl": "Podczas skręcania stuknij hamulec dotykowy, aby wywołać krótki impuls driftu. Przytrzymaj, aby mocno hamować.", "fr": "En braquant, touchez brièvement le frein tactile pour une impulsion de dérapage. Maintenez pour freiner à fond.", "it": "Mentre sterzi, tocca brevemente il freno sullo schermo per un impulso di derapata. Tieni premuto per frenare a fondo.", "es": "Al girar, toca brevemente el freno táctil para un impulso de derrape. Mantén pulsado para frenar a fondo."}
     },
     {
-      "key": "brake_help", "type": "choice", "default": "4", "section": "controls", "live": true, "store": "prefs:port:int:brakeHelp", "launcher": false,
+      "key": "brake_help", "type": "choice", "default": "0", "section": "controls", "live": true, "store": "prefs:port:int:brakeHelp", "launcher": false,
       "title": {"en": "Help in corners", "ru": "Помощь в поворотах", "de": "Kurvenhilfe", "pl": "Pomoc na zakrętach", "fr": "Aide en virage", "it": "Aiuto in curva", "es": "Ayuda en curvas"},
       "short": {"en": "Help in corners", "ru": "Помощь в поворотах", "de": "Kurvenhilfe", "pl": "Pomoc na zakrętach", "fr": "Aide en virage", "it": "Aiuto in curva", "es": "Ayuda en curvas"},
       "choices": [
         {"value": "0", "title": {"en": "Off", "ru": "Выключена", "de": "Aus", "pl": "Wyłączona", "fr": "Désactivée", "it": "Spento", "es": "Desactivada"},
          "hint": {"en": "Only you brake.", "ru": "Тормозите только вы.", "de": "Nur du bremst.", "pl": "Hamujesz tylko ty.", "fr": "Vous seul freinez.", "it": "Freni solo tu.", "es": "Solo frenas tú."}},
-        {"value": "4", "title": {"en": "Releases the gas", "ru": "Отпускает газ", "de": "Nimmt Gas weg", "pl": "Puszcza gaz", "fr": "Relâche l’accélérateur", "it": "Rilascia l’acceleratore", "es": "Suelta el acelerador"}, "hint": {"en": "Releases the gas earlier before corners, without braking.", "ru": "Заранее отпускает газ перед поворотами, не нажимая тормоз.", "de": "Nimmt vor Kurven früher Gas weg, ohne zu bremsen.", "pl": "Wcześniej puszcza gaz przed zakrętami, bez hamowania.", "fr": "Relâche l’accélérateur plus tôt avant les virages, sans freiner.", "it": "Rilascia prima l’acceleratore prima delle curve, senza frenare.", "es": "Suelta el acelerador antes de las curvas, sin frenar."}},
+        {"value": "4", "title": {"en": "Releases the gas", "ru": "Отпускает газ", "de": "Nimmt Gas weg", "pl": "Puszcza gaz", "fr": "Relâche l’accélérateur", "it": "Rilascia l’acceleratore", "es": "Suelta el acelerador"}, "hint": {"en": "Lifts off the gas when the AI would brake.", "ru": "Отпускает газ, когда ИИ начал бы тормозить.", "de": "Nimmt Gas weg, wenn die KI bremsen würde.", "pl": "Puszcza gaz, gdy SI zaczęłaby hamować.", "fr": "Relâche l’accélérateur quand l’IA freinerait.", "it": "Rilascia il gas quando l’IA frenerebbe.", "es": "Suelta el acelerador cuando la IA frenaría."}},
         {"value": "1", "title": {"en": "Light braking", "ru": "Слабое торможение", "de": "Leichtes Bremsen", "pl": "Lekkie hamowanie", "fr": "Freinage léger", "it": "Frenata leggera", "es": "Frenada suave"},
-         "hint": {"en": "The car brakes by itself only before the sharpest corners.", "ru": "Машина тормозит сама только перед самыми крутыми поворотами.", "de": "Das Auto bremst nur vor den engsten Kurven von selbst.", "pl": "Samochód sam hamuje tylko przed najostrzejszymi zakrętami.", "fr": "La voiture freine seule uniquement avant les virages les plus serrés.", "it": "L’auto frena da sola solo prima delle curve più strette.", "es": "El coche frena solo únicamente antes de las curvas más cerradas."}},
+         "hint": {"en": "Uses half the AI’s braking force.", "ru": "Тормозит вдвое слабее, чем ИИ.", "de": "Bremst halb so stark wie die KI.", "pl": "Hamuje z połową siły SI.", "fr": "Applique la moitié du freinage de l’IA.", "it": "Frena con metà della forza dell’IA.", "es": "Frena con la mitad de la fuerza de la IA."}},
         {"value": "2", "title": {"en": "Normal", "ru": "Обычная", "de": "Normal", "pl": "Zwykła", "fr": "Normale", "it": "Normale", "es": "Normal"},
-         "hint": {"en": "The car brakes by itself before a corner that is too sharp for its speed.", "ru": "Машина тормозит сама перед поворотом, слишком крутым для её скорости.", "de": "Das Auto bremst von selbst vor Kurven, die für sein Tempo zu eng sind.", "pl": "Samochód sam hamuje przed zakrętem zbyt ostrym na jego prędkość.", "fr": "La voiture freine seule avant un virage trop serré pour sa vitesse.", "it": "L’auto frena da sola prima di una curva troppo stretta per la sua velocità.", "es": "El coche frena solo antes de una curva demasiado cerrada para su velocidad."}},
+         "hint": {"en": "Uses the same braking as the AI for your car and speed.", "ru": "Тормозит как ИИ с учётом вашей машины и скорости.", "de": "Bremst wie die KI bei deinem Auto und Tempo.", "pl": "Hamuje jak SI przy twojej prędkości i w twoim aucie.", "fr": "Freine comme l’IA avec votre voiture à votre vitesse.", "it": "Frena come l’IA alla guida della tua auto alla tua velocità.", "es": "Frena como la IA con tu coche a tu velocidad."}},
         {"value": "3", "title": {"en": "Strong", "ru": "Сильная", "de": "Stark", "pl": "Mocna", "fr": "Forte", "it": "Forte", "es": "Fuerte"},
-         "hint": {"en": "Brakes earlier and before more corners.", "ru": "Тормозит раньше и перед большим числом поворотов.", "de": "Bremst früher und vor mehr Kurven.", "pl": "Hamuje wcześniej i przed większą liczbą zakrętów.", "fr": "Freine plus tôt et avant plus de virages.", "it": "Frena prima e in più curve.", "es": "Frena antes y en más curvas."}}
+         "hint": {"en": "Brakes up to 50% harder than the AI.", "ru": "Тормозит до 50 % сильнее, чем ИИ.", "de": "Bremst bis zu 50 % stärker als die KI.", "pl": "Hamuje do 50% mocniej niż SI.", "fr": "Freine jusqu’à 50 % plus fort que l’IA.", "it": "Frena fino al 50% più forte dell’IA.", "es": "Frena hasta un 50 % más que la IA."}}
       ]
     },
     {
@@ -453,7 +508,7 @@
     {
       "key": "gas_cruise", "type": "bool", "default": true, "section": "controls", "live": true, "store": "prefs:port:bool:gasCruise", "launcher": false,
       "title": {"en": "Gas cruise control", "ru": "Круиз-контроль газа", "de": "Tempomat für Gas", "pl": "Tempomat gazu", "fr": "Régulateur de vitesse", "it": "Controllo velocità", "es": "Control de crucero"},
-      "hint": {"en": "Two quick taps on Gas lock it. Brake unlocks it; tapping locked Gas unlocks on release.", "ru": "Два быстрых касания газа фиксируют его. Тормоз снимает фиксацию; касание газа снимает её при отпускании.", "de": "Zweimal kurz auf Gas tippen hält es gedrückt. Bremsen löst es; gesperrtes Gas antippen löst es beim Loslassen.", "pl": "Dwa szybkie dotknięcia gazu blokują go. Hamulec odblokowuje; dotknięcie zablokowanego gazu odblokowuje po puszczeniu.", "fr": "Deux appuis rapides sur Gaz le verrouillent. Freiner le libère ; toucher Gaz verrouillé le libère au relâchement.", "it": "Due tocchi rapidi su Gas lo bloccano. Il freno lo sblocca; toccare Gas bloccato lo sblocca al rilascio.", "es": "Dos toques rápidos en Gas lo bloquean. Frenar lo desbloquea; tocar Gas bloqueado lo desbloquea al soltar."}
+      "hint": {"en": "Double-tap Gas to keep accelerating. Gas resumes after braking or drifting. Tap Gas once to unlock it.", "ru": "Дважды нажмите на газ, чтобы зафиксировать его. После торможения или дрифта газ вернётся сам. Чтобы снять фиксацию, нажмите на газ ещё раз.", "de": "Zweimal auf Gas tippen, um es zu halten. Nach dem Bremsen oder Driften gibt das Auto wieder Gas. Einmal auf Gas tippen, um es zu lösen.", "pl": "Dotknij gazu dwa razy, aby go zablokować. Po hamowaniu lub drifcie gaz wraca automatycznie. Dotknij gazu raz, aby go odblokować.", "fr": "Touchez deux fois l’accélérateur pour le bloquer. Il se réactive après un freinage ou un dérapage. Touchez-le une fois pour le débloquer.", "it": "Tocca due volte il gas per bloccarlo. Dopo una frenata o una derapata, l’auto accelera di nuovo. Tocca il gas una volta per sbloccarlo.", "es": "Toca dos veces el acelerador para bloquearlo. El coche vuelve a acelerar tras frenar o derrapar. Toca una vez el acelerador para desbloquearlo."}
     },
     {
       "key": "power_icon_tap", "type": "bool", "default": true, "section": "controls", "live": true, "store": "prefs:port:bool:powerIconTap", "launcher": false,

@@ -33,7 +33,7 @@ def check(root, folder, mode="all"):
 import java.io.*;import java.nio.file.*;import java.util.*;import android.content.Context;
 class Work {static void warn(String s,Throwable t){}}
 class Failure extends IOException {static final int READ_ONLY=1,IO=2;Failure(int c,String s){super(s);}}
-class Spec {static class Part {String id="base",folder="game",folderGroup="";Object title="Quarry";boolean optional,fixed;}
+class Spec {static class Part {String id="base",folder="game",folderGroup="";Object title="Quarry",firstArchiveOffer;boolean optional,fixed;}
 static class Distribution {String id="racer";List<Part> parts=new ArrayList<>();}}
 class Install {
 static final String PART=".part",OLD=".old",MOVE=".move",MOVEADD=".moveadd";
@@ -57,8 +57,41 @@ String warning(Install.ArchivePart part,File target,boolean mountable){StringBui
 return body.toString();}
 static void put(File f)throws Exception{f.getParentFile().mkdirs();Files.write(f.toPath(),new byte[]{7});}
 static void check(boolean b,String s){if(!b)throw new AssertionError(s);}
+static void firstArchive(File root,boolean mountedBase)throws Exception{
+    Context c=new Context(root);
+    Spec.Distribution d=new Spec.Distribution();
+    Spec.Part base=new Spec.Part(),modes=new Spec.Part(),quarry=new Spec.Part();
+    modes.id="modes";modes.optional=true;modes.firstArchiveOffer="Extra modes";
+    quarry.id="quarry";quarry.optional=true;
+    d.parts.add(base);d.parts.add(modes);d.parts.add(quarry);
+    String key=Install.key(d,modes),source="content://downloads/modes.zip";
+    File side=Install.sidecar(c,d,modes),index=Install.archiveIndex(c,d,modes),cached=new File(side,"keep.dat");
+    put(index);put(cached);
+    Install.record(c,d,modes,side,source);
+    Install.record(c,d,quarry,Install.sidecar(c,d,quarry),"quarry.zip");
+    File game=mountedBase?Install.sidecar(c,d,base):new File(root,"game");
+    if(mountedBase)Install.record(c,d,base,game,"game.zip");else Install.choose(c,d,base,game);
+    Context reopened=new Context(root);
+    check(Install.mount(reopened,d,modes).equals(source),"the first game choice dropped the offered ZIP");
+    check(State.get(reopened,State.CHOICES,key,"").equals(side.getAbsolutePath()),"the ZIP lost its sidecar path");
+    check(Install.mount(reopened,d,quarry).isEmpty(),"an add-on without an offer followed the first game choice");
+    if(mountedBase)Install.record(c,d,base,game,"other.zip");else Install.choose(c,d,base,new File(root,"other"));
+    check(Install.mount(c,d,modes).isEmpty(),"a replacement game kept the previous ZIP");
+    check(index.isFile()&&cached.isFile(),"updating choices removed the add-on files");
+    if(mountedBase){
+        // A saved base archive still counts as a prior selection if its folder key is missing.
+        State.put(c,State.CHOICES,Install.key(d,base),null);
+        Install.record(c,d,modes,side,source);
+        Install.record(c,d,base,game,"replacement.zip");
+        check(Install.mount(c,d,modes).isEmpty(),"a previous base archive was mistaken for a first choice");
+    }
+}
 public static void main(String[] args)throws Exception {
 File root=new File(args[0]);String mode=args[1];
+if(mode.equals("cleanup")||mode.equals("all")){
+firstArchive(new File(root,"folder-first"),false);
+firstArchive(new File(root,"archive-first"),true);
+}
 if(mode.equals("crash")||mode.equals("all"))for(int stop=0;stop<=6;stop++){
 File target=new File(root,"crash-"+stop),staged=new File(target+".part");
 put(new File(target,"quarry.dat"));

@@ -42,19 +42,23 @@ final class OptionActions {
     /** Rows that do nothing with the present layout of the race controls are left out. */
     boolean wanted(PortOptions.Row row) {
         boolean immersive = activity.controlLayout == DrivingControls.IMMERSIVE;
+        boolean classic = activity.controlLayout == DrivingControls.CLASSIC;
         boolean tilt = immersive && activity.immersiveSteering == DrivingControls.IMMERSIVE_TILT && activity.drivingControls.hasTiltSensor();
         switch (row.key) {
-            case "immersive_steering": case "brake_help": return immersive;
+            case "immersive_steering": return immersive;
+            case "brake_help": return !classic;
             case "shadow_softness": case "shadow_distance": return activity.graphicsQuality != 0;
             case "level_horizon": return tilt;
-            case "tilt_sensitivity": case "tilt_dead_zone": return tilt || !immersive;
-            case "driving_enabled": case "power_icon_tap": case "steering_mode": case "tilt_calibrate": case "steering_dead_zone": case "edit_driving_buttons":
-                return !immersive;
+            case "tilt_sensitivity": case "tilt_dead_zone": return tilt || classic;
+            case "driving_enabled": case "power_icon_tap": return !immersive;
+            case "steering_mode": case "tilt_calibrate": case "steering_dead_zone": case "edit_driving_buttons":
+            case "gas_cruise": return classic;
             case "instant_steering": return !tilt;
             default: return true;
         }
     }
     int count(PortOptions.Row row) {
+        if ("fps_limit".equals(row.key)) return Fps120.count(activity);
         return "range".equals(row.type) ? (row.max - row.min) / row.step + 1 : "bool".equals(row.type) ? 2 : row.values.length;
     }
     int position(PortOptions.Row row) {
@@ -70,7 +74,7 @@ final class OptionActions {
     }
     void change(PortOptions.Row row, int direction) {
         switch (row.key) {
-            case "control_layout": activity.changeControlLayout(); break;
+            case "control_layout": activity.changeControlLayout(direction); break;
             case "immersive_steering": activity.changeImmersiveSteering(); break;
             case "level_horizon": activity.toggleLevelHorizon(); break;
             case "brake_help": activity.changeBrakeHelp(direction); break;

@@ -209,6 +209,9 @@ static FILE *packed_fopen(const char *path, uint8_t **data)
     return fmemopen(*data, size ? size : 1, "rb");
 }
 
+#include "ss_modes_files.inc"
+#include "ss_quarry.inc"
+
 /* ---------------------------------------------------- directory listings */
 typedef struct {
     char *name;
@@ -819,6 +822,7 @@ typedef struct {
     int64_t asset_base;   /* a file inside another one (APK, game archive) begins here; -1 for a file of its own */
     uint64_t asset_size;
     int64_t asset_position;   /* its own: descriptors of the archive can share theirs */
+    int resident_filters;
     char line[512];       /* buffered guest console output */
     size_t line_len;
     unsigned keep_times;
@@ -1105,6 +1109,10 @@ static uint32_t create_file(const char *path, uint32_t access, uint32_t disposit
     file_t *f = file_get(h);
     f->asset_base = asset_base;
     f->asset_size = (uint64_t)asset_size;
+    if (plain_read && !write_overlay && !is_dir &&
+        ((under(host, game_root) && !strcasecmp(host + strlen(game_root), "/data/resident.ark")) ||
+         (under(host, overlay_root) && !strcasecmp(host + strlen(overlay_root), "/data/resident.ark"))))
+        f->resident_filters = ss_resident_open(fd, asset_base, asset_size);
     f->granted_access = access;
     f->save_destination = save_destination;
     f->is_dir = is_dir;
@@ -1176,6 +1184,11 @@ WINAPI_EXPORT(K32, ReadFile, 5)
        read uses its own descriptor (sharing the file position), so a CloseHandle
        from another thread meanwhile cannot free or reuse what it reads from. */
     int fd = f->fd, blocking = size >= 16384;
+    int filters = f->resident_filters;
+    int64_t resident_pos = -1;
+    if (filters)
+        resident_pos = overlapped ? (int64_t)((uint64_t)MEM32(overlapped + 8) | ((uint64_t)MEM32(overlapped + 12) << 32)) :
+                       f->asset_base >= 0 ? f->asset_position : lseek(fd, 0, SEEK_CUR);
     if (blocking) {
         fd = dup(f->fd);
         if (fd < 0) { fd = f->fd; blocking = 0; }
@@ -1211,6 +1224,7 @@ WINAPI_EXPORT(K32, ReadFile, 5)
         if (got >= 0) got = (ssize_t)total;
     }
     int e = errno;
+    if (resident_pos >= 0 && got > 0) ss_resident_read(filters, GPTR(buffer), resident_pos, (size_t)got);
     if (blocking) {
         void_blocking_end();
         close(fd);
@@ -2074,6 +2088,7 @@ WINAPI_EXPORT(K32, FindClose, 1)
 typedef struct {
     int fd; uint64_t size; uint32_t protect;
     int archive;
+    int resident_filters;
     int64_t asset_base;
     uint64_t identity, cached_offset;
     uint32_t cached_size;
@@ -2093,7 +2108,7 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
 {
     uint32_t file = ARG(0), protect = ARG(2);
     uint64_t size = ((uint64_t)ARG(3) << 32) | ARG(4);
-    int fd, archive = 0;
+    int fd, archive = 0, filters = 0;
     int64_t asset_base = -1;
     if (file == WIN_INVALID_HANDLE) {
         char path[1100];
@@ -2106,6 +2121,7 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
         file_t *f = file_get(file);
         if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
         archive = archive_path(f->host_path);
+        filters = f->resident_filters;
         if (archive && (protect & 0xFFu) != 0x02u) archive_changed(f->host_path);
         fd = dup(f->fd);
         struct stat st;
@@ -2122,6 +2138,7 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
     m->size = size;
     m->protect = protect;
     m->archive = archive;
+    m->resident_filters = filters;
     m->asset_base = asset_base;
     m->identity = ++mapping_identity;
     o->destroy = mapping_destroy;
@@ -2149,6 +2166,8 @@ WINAPI_EXPORT(K32, MapViewOfFile, 5)
      * Windows defines it as FILE_MAP_WRITE, so WRITE takes precedence: treating
      * every bit-0 request as private silently loses H5's mapped save payload. */
     int shared = !(access & 1u) || (access & 2u);
+    int filters = writable && shared ? 0 : m->resident_filters;
+    int private_fallback = filters && m->asset_base < 0 && size <= m->size - offset;
     if (m->asset_base >= 0 && writable && shared) { void_set_last_error(ERROR_ACCESS_DENIED_); return 0; }
     if (m->archive && writable && shared)
         __atomic_store_n(&archive_cache_disabled, 1, __ATOMIC_RELEASE);
@@ -2212,12 +2231,16 @@ WINAPI_EXPORT(K32, MapViewOfFile, 5)
                 }
             }
         }
-        if (va) {
-            uint32_t old = 0;
-            void_vm_protect(va, (uint32_t)size, writable ? 0x04u : 0x02u, &old);
-        }
     }
-    if (!va) va = void_vm_map_file(read_fd >= 0 ? read_fd : m->fd, offset, (uint32_t)size, writable, shared);
+    /* A large local view may bypass pread. Apply the same overlay to private
+       pages only, never to the file or a shared writable mapping. */
+    if (!va && private_fallback)
+        va = void_vm_map_file(read_fd >= 0 ? read_fd : m->fd, offset, (uint32_t)size, 1, 0);
+    if (va) {
+        uint32_t old = 0;
+        if (filters) ss_resident_read(filters, GPTR(va), offset, (size_t)size);
+        void_vm_protect(va, (uint32_t)size, writable ? 0x04u : 0x02u, &old);
+    } else if (!filters) va = void_vm_map_file(read_fd >= 0 ? read_fd : m->fd, offset, (uint32_t)size, writable, shared);
     if (read_fd >= 0) close(read_fd);
     void_perf_add(VOID_PERF_FILE_MAP, void_perf_now_ns() - start, size);
     VLOG("[void] MapViewOfFile(%08X, off %llX, %llX) = %08X", ARG(0), (unsigned long long)offset,

@@ -6,6 +6,7 @@
 #include <time.h>
 #include <math.h>
 #include <string.h>
+#include <strings.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #include <sys/sysinfo.h>
@@ -35,6 +36,7 @@ _Static_assert(SS_AUDIO_BLOCK <= SS_FMOD_LIMIT_FRAMES, "limiter must hold a prod
 static pthread_once_t profile_once = PTHREAD_ONCE_INIT;
 static uint32_t mixer_rate;
 static int light_low_ram;
+static int music_profile;
 static uint32_t max_software_channels;
 static void audio_profile_init(void)
 {
@@ -48,6 +50,8 @@ static void audio_profile_init(void)
     struct sysinfo info;
     uint64_t ram = sysinfo(&info) == 0 ? (uint64_t)info.totalram * info.mem_unit : 0;
     const char *profile = getenv("SS_AUDIO_PROFILE");
+    const char *stats = getenv("SS_FMOD_DSP_STATS");
+    music_profile = stats && !strcmp(stats, "1");
     int automatic = !profile || !strcmp(profile, "auto");
     int light = automatic ? ((max_khz && max_khz < 2600000) || (ram && ram < 4ull*1024*1024*1024)) : !strcmp(profile, "light");
     if (!automatic && strcmp(profile, "light") && strcmp(profile, "full")) {
@@ -103,6 +107,119 @@ int ss_fmod_needs_produce(uint32_t *ahead)
     return level < lead;
 }
 
+/* A read-only sample on the guest worker, never the AAudio callback. No
+ * getState/isPlaying calls here: some FMOD getters also retire voices. */
+static uint32_t music_object(uint32_t address, uint32_t size)
+{
+    return address && !(address & 3) && void_vm_readable(address, size) ? address : 0;
+}
+
+/* 8659C0(Level, 0) releases the sound bank but leaves its name in the
+ * sole Level slot. 86DC10 checks only that name, so 8662F0 discards a
+ * later request for the released bank. Reject only a stale cache hit.
+ * 869766 records the byte count; 869F71 clears the FMOD handle. */
+void ss_audio_bank_cached(void (*lifted)(void))
+{
+    uint32_t group = g_ecx;
+    lifted();
+    /* 8663AB tests AL. Preserve the upper bytes and all other registers. */
+    if ((g_eax & 255) != 1 || MEM32(group+0x124) || MEM32(group+0x134) != 1) return;
+    uint32_t slot = music_object(MEM32(group+0x128), 0x648);
+    if (!slot || slot == group+0x12c || !MEM8(slot+0x641)) return;
+    uint32_t banks = MEM32(slot+0x630), bytes = MEM32(slot+0x63c), handle = MEM32(slot+0x644);
+    /* 868A50 preallocates this slot. The descriptor at +90 has a
+     * count at +5A0 and a per-bank streaming flag at +88. */
+    int stale = MEM8(slot+0x640) && banks == 1 && !MEM8(slot+0x118) && bytes && !handle;
+    if (stale) {
+        MEM8(slot+0x641) = 0;
+        g_eax &= ~255u;
+    }
+    if (music_profile)
+        void_log("[music-project] slot=%08x fixed=%u banks=%u stream=%u bytes=%u handle=%08x stale=%d",
+            slot, MEM8(slot+0x640), banks, MEM8(slot+0x118), bytes, handle, stale);
+}
+
+/* Folded event CRCs from 5317C0. Sample only under SS_FMOD_DSP_STATS. */
+static void music_catalog(void)
+{
+    static const uint32_t keys[5] = {0x3da10c3d,0xa4a85d87,0xd3af6d11,0x4dcbf8b2,0x3accc824};
+    uint32_t catalog = music_object(MEM32(0xd84e28), 0x18);
+    uint32_t n = catalog ? MEM32(catalog+12) : 0;
+    uint32_t table = n && n <= 65536 ? music_object(MEM32(catalog+16), n*8) : 0;
+    uint32_t present = 0;
+    for (uint32_t i = 0; table && i < n; ++i) {
+        uint32_t key = MEM32(table+8*i);
+        for (unsigned j = 0; j < 5; ++j)
+            if (key == keys[j]) present |= 1u << j;
+    }
+    void_log("[music-catalog] catalog=%08x entries=%u present=%02x", catalog, n, present);
+}
+
+static void music_sample(const int16_t *src, unsigned samples)
+{
+    static uint64_t next, energy, count;
+    for (unsigned i = 0; i < samples; i++) energy += (uint32_t)(src[i] * src[i]);
+    count += samples;
+    uint64_t now = void_monotonic_ns();
+    if (now < next) return;
+    next = now + 500000000ull;
+    double rms = count ? sqrt((double)energy / count) / 32768.0 : 0;
+    energy = count = 0;
+
+    /* 83DBB0 dispatches the music command. 83D520 counts down to 83CBE0,
+     * which obtains one of five FrontEndMenu layers from the 8A4D20 pool. */
+    uint32_t m = music_object(MEM32(0xd775b0), 0xd0);
+    if (!m) return;
+    if (MEM32(m+0xb0) == 2) music_catalog();
+    uint32_t sound = music_object(MEM32(0xd774a4), 0xc1);
+    uint32_t pool = music_object(MEM32(0xd89c94), 0x538c);
+    uint32_t layer = MEM32(m+0x64), voice = layer < 5 ? music_object(MEM32(m+0x48+4*layer), 0x284) : 0;
+    uint32_t event = voice ? music_object(MEM32(voice+8), 0x10) : 0;
+    void_log("[music] ms=%llu rms=%.5f cmd=%d/%d/%d layer=%d/%d timers=%.3f/%.3f armed=%u/%u layers=%08x,%08x,%08x,%08x,%08x credits=%08x race=%08x/%08x/%08x free=%d",
+        (unsigned long long)(now/1000000), rms, (int)MEM32(m+0xb0), (int)MEM32(m+0xb4), (int)MEM32(m+0xb8),
+        (int)layer, (int)MEM32(m+0x68), MEMF(m+0x6c), MEMF(m+0x70), MEM8(m+0x74), MEM8(m+0x75),
+        MEM32(m+0x48), MEM32(m+0x4c), MEM32(m+0x50), MEM32(m+0x54), MEM32(m+0x58),
+        MEM32(m+0x44), MEM32(m+0x30), MEM32(m+0x34), MEM32(m+0x38), pool ? (int)MEM32(pool+0x5388) : -1);
+    /* FMOD 4.28.9: 1001F431 walks the System list, 1000BB3D maps the
+     * handle to a channel, 1006A5F5 / 1001C68B expose group and parent.
+     * Pause/mute bits are from 1000C92D / 1000D522 and 1000ACDA / 1000AD63. */
+    uint32_t box = music_object(MEM32(0x100ec294), 8);
+    uint32_t mem = box ? music_object(MEM32(box+4), 0x144) : 0;
+    if (mem)
+        void_log("[music-memory] current=%u peak=%u alloc=%08x/%08x/%08x",
+            MEM32(mem+0x1c), MEM32(mem+0x120), MEM32(mem+0x138), MEM32(mem+0x13c), MEM32(mem+0x140));
+    uint32_t head = box ? music_object(MEM32(box), 12) : 0;
+    uint32_t sys = head && MEM32(head+8) >= 8 ? music_object(MEM32(head+8)-8, 0x160) : 0;
+    uint32_t n = sys && sys != head ? MEM32(sys+0x158) : 0;
+    uint32_t table = n && n <= 4096 ? music_object(MEM32(sys+0x15c), n*0x1c8) : 0;
+    unsigned live = 0, paused = 0, muted = 0, tagged = 0;
+    for (uint32_t i = 0; table && i < n; ++i) {
+        uint32_t ch = table + 0x1c8*i;
+        if (!MEM32(ch+0x3c)) continue;
+        uint32_t bits = MEM32(ch+0x80);
+        ++live; paused += bits & 1; muted += (bits >> 1) & 1;
+        uint32_t group = MEM32(ch+0x98);
+        unsigned pause = 0, mute = 0, music = 0;
+        float volume = MEMF(ch+0xd8);
+        for (unsigned j = 0; j < 10 && music_object(group, 0x62); ++j) {
+            pause |= (unsigned)!!MEM8(group+0x61) << j;
+            mute |= (unsigned)!!MEM8(group+0x60) << j;
+            volume *= MEMF(group+0x40);
+            uint32_t name = MEM32(group+0x3c);
+            if (name && void_vm_readable(name, 5) && !strncasecmp((const char *)GPTR(name), "music", 5))
+                music = group;
+            group = MEM32(group+0x24);
+        }
+        if (music && ++tagged <= 5)
+            void_log("[music] ch=%08x bits=%08x group=%08x paused=%x mute=%x gain=%.5f priority=%u",
+                MEM32(ch+0x7c), bits, music, pause, mute, volume, MEM32(ch+0x88));
+    }
+    void_log("[music] voice=%08x event=%08x id=%08x gain=%.4f gates=%d/%d/%d aux=%d/%d local_pause=%d channels=%u/%u paused=%u mute=%u music=%u",
+        voice, event, event ? MEM32(event+12) : 0, voice ? MEMF(voice+0x278) : 0.0,
+        sound ? MEM8(sound+0xc0) : -1, voice ? MEM8(voice+0x282) : -1, voice ? MEM8(voice+0x283) : -1,
+        MEM8(0xd89cb0), MEM8(0xd89ca8), voice ? MEM8(voice+0x9a) : -1, live, n, paused, muted, tagged);
+}
+
 int ss_fmod_produce(void)
 {
     if (!running || !state || !scratch) return 0;
@@ -147,6 +264,7 @@ int ss_fmod_produce(void)
         if (++errors <= 4) void_log("[ss-audio] FMOD readfrommixer failed");
     }
     int16_t *src = GPTR(scratch);
+    if (music_profile) music_sample(src, producer_block * channels);
     const char *test = getenv("SS_AUDIO_CHANNEL_TEST");
     if (test && !strcmp(test, "1")) {
         static uint64_t test_frames;

@@ -1,8 +1,5 @@
 package org.splitsecond.port;
 
-import java.util.HashMap;
-import java.util.Map;
-
 public final class CornerHelpCheck {
     private static void check(boolean value, String what) { if (!value) throw new AssertionError(what); }
     public static void main(String[] args) {
@@ -13,25 +10,15 @@ public final class CornerHelpCheck {
             for (int direction : new int[] {-1, 1}) {
                 int wanted = order[Math.floorMod(i + direction, order.length)];
                 check(CornerHelp.next(current, direction) == wanted, "displayed order");
-                check(CornerHelp.legacyStep(current, (current + (direction < 0 ? 3 : 1)) % 4) == wanted, "activity step bridge");
             }
         }
-        check(CornerHelp.valid(-1) == 4 && CornerHelp.valid(5) == 4, "new default");
-        Map<String, Integer> disk = new HashMap<>();
-        RaceHints.Store store = new RaceHints.Store() {
-            public int get(String key, int missing) { return disk.getOrDefault(key, missing); }
-            public void put(String key, int value) { disk.put(key, value); }
-        };
-        check(RaceHints.helpOffer(store), "new and updated installs see offer");
-        check(RaceHints.helpOffer(store), "opening or bypassing does not consume offer");
-        RaceHints.helpChosen(store);
-        check(!RaceHints.helpOffer(store), "choice consumes installation offer");
-        new RaceHints(store).changed();
-        check(!RaceHints.helpOffer(store), "layout change does not repeat offer");
-        String[] words = {"Help in corners", "Releases the gas (default)", "Also brakes", "You can change this in Controls."};
-        for (String language : new String[] {"german", "french", "italian", "spanish", "polish"})
-            for (String english : words) check(!PortText.get(language, english, "russian").equals(english), "translated offer: " + language);
-        check(PortText.get("russian", words[0], "Помощь в поворотах").equals("Помощь в поворотах"), "Russian call-site text");
-        System.out.println("corner help: saved values, five-value order, activity step bridge, installation offer passed");
+        check(CornerHelp.DEFAULT == 0 && CornerHelp.valid(-1) == 0 && CornerHelp.valid(5) == 0, "off by default");
+        for (int version : new int[] {0, 1}) {
+            for (int saved = 0; saved < 4; ++saved)
+                check(CornerHelp.migrate(saved, version) == saved, "preserve explicit braking or off");
+            check(CornerHelp.migrate(4, version) == (version == 1 ? 4 : 0), "old offer choice versus automatic value");
+            check(CornerHelp.migrate(-1, version) == 0 && CornerHelp.migrate(5, version) == 0, "invalid saved value");
+        }
+        System.out.println("corner help: off by default, upgrade and direct five-value cycle passed");
     }
 }

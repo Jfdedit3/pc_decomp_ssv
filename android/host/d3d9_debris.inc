@@ -17,7 +17,7 @@ typedef struct {
 typedef struct {
     debris_attr position, a, b;
     const float *pose;
-    uint32_t width, lane;
+    uint32_t width, lane, influences;
     float scale, offset;
     int deform;
 } debris_mesh;
@@ -113,6 +113,29 @@ static int debris_vertex(const debris_mesh *m, uint32_t v, debris_point *out)
     float *q=out->rest;
     for (unsigned i=0;i<3;i++) q[i]=debris_read(m->position,v,i);
     if (!m->deform) {
+        /* s0 skinning shaders fetch up to four rows of indices from
+         * TEXCOORDn and the corresponding weights from TEXCOORD(n-1).
+         * A single index cannot stand in for the blend: the first MAD
+         * can even reference a zero-weight lane. Keep shader weights as
+         * supplied and include each translation in the weighted sum. */
+        if (m->influences>1) {
+            unsigned active=0;
+            out->xyz[0]=out->xyz[1]=out->xyz[2]=0;
+            for (unsigned j=0;j<m->influences;++j) {
+                float w=debris_read(m->b,v,j);
+                if (w==0) continue;
+                float piece=debris_read(m->a,v,j);
+                if (!isfinite(w) || !(piece>=0 && piece<m->width/3u) || piece!=(unsigned)piece) return 0;
+                unsigned id=(unsigned)piece;
+                if (!active) out->part=id;
+                else if (out->part!=id) out->part=UINT32_MAX;
+                ++active;
+                const float *row=m->pose+12*id;
+                for (unsigned i=0;i<3;++i,row+=4)
+                    out->xyz[i]+=w*(row[0]*q[0]+row[1]*q[1]+row[2]*q[2]+row[3]);
+            }
+            return active && isfinite(out->xyz[0]) && isfinite(out->xyz[1]) && isfinite(out->xyz[2]);
+        }
         float piece=debris_read(m->a,v,m->lane);
         if (!(piece>=0 && piece<m->width/3u) || piece!=(unsigned)piece) return 0;
         out->part=(unsigned)piece;
@@ -154,7 +177,9 @@ static int debris_torn(const debris_point *a, const debris_point *b, int deform)
     /* A whole flying panel is valid, however far it travelled. On s2 only
      * cut edges longer than an entire vehicle (intact samples <7 units).
      * For the larger rigid scenery also require >8x the original edge. */
-    if (deform ? !(a->part|b->part) : a->part==b->part) return 0;
+    /* Two blended vertices can use the same pair of matrices with very
+     * different weights. Only a shared, rigid transform is an early out. */
+    if (deform ? !(a->part|b->part) : (a->part==b->part && a->part!=UINT32_MAX)) return 0;
     float len2=debris_dist2(a->xyz,b->xyz);
     return len2>64 && (deform || len2>64*debris_dist2(a->rest,b->rest));
 }
@@ -203,6 +228,9 @@ const void *d3d_debris_indices(d3d_device *d, uint64_t shader, uint32_t samplers
         if (!(fabsf(c[0]*m.width-3)<.001f && fabsf(c[1]*m.width-.5f)<.001f &&
             fabsf(c[2]*m.width-1)<.001f)) goto layout_error;
         m.lane=in->component;
+        m.influences=in->influences;
+        if (m.influences>1 && (m.influences>4 || !in->usage_index ||
+            !debris_stream(&m.b,d,5,in->usage_index-1,last))) goto layout_error;
     }
     const uint8_t *raw=(const uint8_t *)GPTR(BUF_RT(ib)->rt_shadow)+(size_t)start*step;
     const uint8_t *src=sparse ? (const uint8_t *)sparse : raw;

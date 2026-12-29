@@ -44,6 +44,7 @@ public final class LauncherActivity extends Activity {
     static volatile boolean visible;
     private static final int ASK_FOLDER = 1, ASK_ZIP = 2, ASK_TARGET = 3, ASK_PERMISSION = 4, ASK_DRIVER = 5, ASK_GOG = 6, ASK_GOG_TARGET = 7;
     private static final int ASK_PANVK_DRIVER = 8;
+    private static final int ASK_OFFER_ZIP = 9;
     /** startTextures: the originals a conversion replaced go (TextureBackend.removeOriginals). */
     private static final int TEX_REMOVE_ORIGINALS = -1;
     /** How often the renderer card looks again while the driver check runs. */
@@ -84,6 +85,7 @@ public final class LauncherActivity extends Activity {
     private boolean initializing = true, autoLaunchPending, playRequestedPending, finishAfterLaunch;
     /** The HyperOS tip (hyperOsTip) is still to be offered by this window. */
     private boolean hyperosPending;
+    private Spec.Part firstArchive;
     /** The renderer failure offer (rendererFailureOffer) is on screen. */
     private boolean rendererFailureShowing;
     private TextureBackend textures;
@@ -138,6 +140,9 @@ public final class LauncherActivity extends Activity {
         hyperosPending = state != null ? state.getBoolean("hyperosPending")
             : !getIntent().getBooleanExtra(EXTRA_SHOW, false) && !getIntent().getBooleanExtra(Launch.EXTRA_PLAY, false)
                 && HyperOs.due(this, spec);
+        if (state != null ? state.getBoolean("firstArchivePending")
+                : autoLaunchPending && !playRequestedPending && !getIntent().getBooleanExtra(EXTRA_SHOW, false))
+            firstArchive = offeredPart(selected);
         ui = new Ui(this);
         if (state == null) { filesExpanded = true; promptedFiles = selected.id; }
         if (state != null) {
@@ -238,6 +243,7 @@ public final class LauncherActivity extends Activity {
         if (initializing || scanningFiles || (gpu == null && needsGpu(selected))) return false;
         if (rendererFailureOffer()) return false;
         if (hyperOsTip()) return false;
+        if (firstArchiveOffer()) return false;
         boolean automatic = autoLaunchPending;
         autoLaunchPending = false;
         if (automatic && autoLaunch()) return true;
@@ -350,7 +356,7 @@ public final class LauncherActivity extends Activity {
                 if (archive.isEmpty() && directory && absent.isEmpty()) result.unpacked.add(folder);
                 result.missing.put(p, absent);
                 complete &= p.optional || (absent.isEmpty() && (mounted || directory));
-                if (result.conflict == null && directory)
+                if (result.conflict == null && directory && Launch.partEnabled(this, p))
                     result.conflict = hooks.installationProblem(this, d.id, p.id, folder);
             }
             if (complete) result.ready.add(d);
@@ -413,7 +419,7 @@ public final class LauncherActivity extends Activity {
         super.onWindowFocusChanged(focused);
         if (focused && ui != null) checkRenderer();
         /* The HyperOS tip and the renderer failure offer wait for this window to have the screen to itself. */
-        if (focused && ui != null && hyperosPending && !finishAfterLaunch) launchWhenReady();
+        if (focused && ui != null && (hyperosPending || firstArchive != null) && !finishAfterLaunch) launchWhenReady();
         else if (focused && ui != null && !finishAfterLaunch && !initializing && !scanningFiles) rendererFailureOffer();
     }
 
@@ -443,6 +449,7 @@ public final class LauncherActivity extends Activity {
         state.putString("gogSetup", gogSetup);
         state.putString("gogDistribution", gogDistribution);
         state.putBoolean("hyperosPending", hyperosPending);
+        state.putBoolean("firstArchivePending", firstArchive != null);
     }
 
     @Override protected void onDestroy() {
@@ -1354,6 +1361,11 @@ public final class LauncherActivity extends Activity {
         return distribution.title;
     }
 
+    static boolean absentOptional(Spec.Part part, List<String> missing) {
+        // Install.missing preserves required order and annotates zero-length and wrong-size files.
+        return part.optional && !missing.isEmpty() && missing.equals(part.required);
+    }
+
     private void refreshFiles(boolean idle) {
         files.removeAllViews();
         boolean needsFiles = !initializing && Launch.present(this, selected) && !ready(selected) && !Launch.running(this, selected);
@@ -1373,6 +1385,10 @@ public final class LauncherActivity extends Activity {
             if (spec.distributions.size() > 1 || d.parts.size() > 1)
                 card.addView(ui.label(Texts.of(this, p.folderTitle)
                     + (d.parts.size() > 1 ? " — " + Texts.of(this, p.title) : ""), 15, ui.text));
+            if (!installed.unavailableArchives.contains(p) && absentOptional(p, missing)) {
+                card.addView(ui.label(Texts.t(this, Texts.OPTIONAL), 12, ui.muted));
+                continue;
+            }
             /* The folder once; a fixed part says so without repeating it. */
             card.addView(ui.label(mount.isEmpty() ? folder.getPath() : Uri.decode(mount), 12, ui.muted));
             if (installed.unavailableArchives.contains(p))
@@ -1428,6 +1444,39 @@ public final class LauncherActivity extends Activity {
 
     private File downloadsFolder() {
         return android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+    }
+
+    private static Spec.Part offeredPart(Spec.Distribution d) {
+        for (Spec.Part p : d.parts) if (p.firstArchiveOffer != null) return p;
+        return null;
+    }
+
+    private boolean firstArchiveOffer() {
+        Spec.Part p = firstArchive;
+        if (p == null) return false;
+        // launchWhenReady has already waited for the GPU and file scan. Wait for Play, not
+        // the file picker or Return. The first successful import will retry via rescanFiles.
+        if (!playReady() || !ready(selected) || !Launch.present(this, selected) || Launch.running(this, selected)
+                || (needsAllFiles() && !Storage.allFiles(this))) return false;
+        if (!visible || !hasWindowFocus() || !idle()) return true;
+        firstArchive = null;
+        if (p != offeredPart(selected) || !installed.missing.containsKey(p)) return false;
+        String key = "offered.archive." + selected.id + "." + p.id;
+        if (!State.get(this, State.CHOICES, key, "").isEmpty()) return false;
+        // Consume the offer before handing off to Android. Back and picker cancellation count too.
+        if (!State.put(this, State.CHOICES, key, "1")) {
+            note(Texts.GAME_FILES, Texts.t(this, Texts.E_SAVE_OPTION), true);
+            return false;
+        }
+        if (!Launch.partEnabled(this, p) || (missing(selected, p).isEmpty() && !installed.unavailableArchives.contains(p)))
+            return false;
+        autoLaunchPending = false;
+        Spec.Option option = spec.option(p.enabledOption);
+        ui.show(ui.dialog().setTitle(Texts.of(this, option == null ? p.title : option.title))
+            .setMessage(Texts.of(this, p.firstArchiveOffer))
+            .setPositiveButton(Texts.t(this, Texts.CHOOSE_ZIP), (dlg, which) -> pick(Pickers.ZIP, ASK_OFFER_ZIP, downloadsFolder()))
+            .setNegativeButton(Texts.t(this, Texts.NOT_NOW), null));
+        return true;
     }
 
     private void pickArchive() {
@@ -1490,7 +1539,7 @@ public final class LauncherActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (hooks.optionResult(this, request, result, data)) return;
-        if (initializing && result == RESULT_OK && data != null && (request == ASK_FOLDER || request == ASK_ZIP || request == ASK_GOG)) {
+        if (initializing && result == RESULT_OK && data != null && (request == ASK_FOLDER || request == ASK_ZIP || request == ASK_OFFER_ZIP || request == ASK_GOG)) {
             pendingPickerRequest = request;
             pendingPickerData = data;
             autoLaunchPending = playRequestedPending = false;
@@ -1513,7 +1562,7 @@ public final class LauncherActivity extends Activity {
         String path = result == RESULT_OK && data != null ? data.getStringExtra(FileBrowserActivity.RESULT) : null;
         if (uri == null && path == null) {
             /* A picker that closed by itself: offer the built-in browser at once. */
-            if (Pickers.instantCancel() && (request == ASK_FOLDER || request == ASK_ZIP || driver))
+            if (Pickers.instantCancel() && (request == ASK_FOLDER || request == ASK_ZIP || request == ASK_OFFER_ZIP || driver))
                 Pickers.pick(this, driver ? Pickers.DRIVER : request == ASK_FOLDER ? Pickers.FOLDER : Pickers.ZIP, request, null, true);
             if (request == ASK_TARGET) dropPending();
             return;
@@ -1521,6 +1570,10 @@ public final class LauncherActivity extends Activity {
         Pickers.resetInstantCancels();
         if (request == ASK_FOLDER) chooseFolder(path != null ? new File(path) : Storage.treePath(uri));
         else if (request == ASK_ZIP) readArchive(uri, path != null ? new File(path) : null);
+        else if (request == ASK_OFFER_ZIP) {
+            Spec.Part offered = offeredPart(selected);
+            if (offered != null) readArchive(uri, path != null ? new File(path) : null, offered);
+        }
         else if (request == ASK_TARGET) unpackInto(path != null ? new File(path) : Storage.treePath(uri));
         else if (driver) importDriver(request == ASK_PANVK_DRIVER ? VulkanDriver.PANVK : VulkanDriver.TURNIP,
             uri, path != null ? new File(path) : null);
@@ -1691,6 +1744,21 @@ public final class LauncherActivity extends Activity {
     }
 
     private void readArchive(Uri uri, File file) {
+        readArchive(uri, file, null);
+    }
+
+    private static boolean matchesOffer(List<Install.ArchivePart> plan, Spec.Part p) {
+        if (plan.size() != 1 || plan.get(0).part != p || !plan.get(0).also.isEmpty()) return false;
+        Install.ArchivePart part = plan.get(0);
+        Map<String, Long> sizes = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (int i = 0; i < part.paths.size(); i++)
+            if (sizes.put(part.paths.get(i), part.entries.get(i).size) != null) return false;
+        for (Map.Entry<String, Long> entry : p.sizes.entrySet())
+            if (!entry.getValue().equals(sizes.get(entry.getKey()))) return false;
+        return true;
+    }
+
+    private void readArchive(Uri uri, File file, Spec.Part offered) {
         if (archiveReader != null) return;
         dropPending();
         setBusy(Texts.t(this, Texts.READING));
@@ -1715,7 +1783,7 @@ public final class LauncherActivity extends Activity {
                 }
                 Zip zip = new Zip(channel);
                 List<Install.ArchivePart> plan = Install.plan(zip, spec);
-                if (plan.isEmpty()) throw new Failure(Failure.NOT_FOUND, null);
+                if (plan.isEmpty() || (offered != null && !matchesOffer(plan, offered))) throw new Failure(Failure.NOT_FOUND, null);
                 return new Object[] {zip, plan, path};
             } catch (IOException | RuntimeException | Error e) {
                 try { channel.close(); } catch (IOException close) { e.addSuppressed(close); }
@@ -1793,9 +1861,17 @@ public final class LauncherActivity extends Activity {
         android.app.AlertDialog.Builder b = ui.dialog().setTitle(Texts.t(this, Texts.IMPORT_TITLE)).setMessage(withNotificationNote(body.toString()))
             .setNegativeButton(Texts.t(this, Texts.CANCEL), (dlg, w) -> dropPending())
             .setOnCancelListener(dlg -> dropPending());
-        b.setPositiveButton(Texts.t(this, Texts.UNPACK), (dlg, w) -> unpackDefault());
-        if (mountable) b.setNeutralButton(Texts.t(this, Texts.PLAY_FROM_ARCHIVE), (dlg, w) -> mount());
-        else if (!allFixed()) b.setNeutralButton(Texts.t(this, Texts.CHOOSE_PART), (dlg, w) -> pick(Pickers.FOLDER, ASK_TARGET, spec.storageRoot()));
+        Install.ArchivePart firstPart = pendingPlan.get(0);
+        Spec.Part base = Install.coupledBase(firstPart.distribution, firstPart.part);
+        // A loose add-on must live in the base folder. Until one is chosen, keep the ZIP independent.
+        if (mountable && firstPart.part.firstArchiveOffer != null && base != null
+                && (!ready(firstPart.distribution) || !Install.mount(this, firstPart.distribution, base).isEmpty())) {
+            b.setPositiveButton(Texts.t(this, Texts.PLAY_FROM_ARCHIVE), (dlg, w) -> mount());
+        } else {
+            b.setPositiveButton(Texts.t(this, Texts.UNPACK), (dlg, w) -> unpackDefault());
+            if (mountable) b.setNeutralButton(Texts.t(this, Texts.PLAY_FROM_ARCHIVE), (dlg, w) -> mount());
+            else if (!allFixed()) b.setNeutralButton(Texts.t(this, Texts.CHOOSE_PART), (dlg, w) -> pick(Pickers.FOLDER, ASK_TARGET, spec.storageRoot()));
+        }
         ui.show(b);
     }
 
@@ -2394,12 +2470,13 @@ public final class LauncherActivity extends Activity {
             }
             String key = Launch.choiceKey(o), value = Launch.option(this, o);
             if (spec.performanceHud && "fps_counter".equals(o.key)) {
-                card.addView(ui.toggle(Texts.of(this, o.title), null, !"0".equals(value), on ->
+                LinearLayout hud = hooks.performanceHudLast() ? ui.card(options) : card;
+                hud.addView(ui.toggle(Texts.of(this, o.title), null, !"0".equals(value), on ->
                     State.update(this, State.CHOICES, prefs -> {
                         prefs.setProperty(HudField.KEY, Integer.toString(HudField.mask(prefs, value)));
                         prefs.setProperty(key, on ? "1" : "0");
                     })));
-                card.addView(ui.buttons(ui.button(Texts.t(this, Texts.HUD_SETTINGS), Ui.SECONDARY,
+                hud.addView(ui.buttons(ui.button(Texts.t(this, Texts.HUD_SETTINGS), Ui.SECONDARY,
                     () -> hudSettings(Launch.option(this, o)))));
             } else if ("bool".equals(o.type)) {
                 card.addView(ui.toggle(Texts.of(this, o.title), Texts.of(this, o.hint), "1".equals(value) || "true".equals(value),
@@ -2410,23 +2487,30 @@ public final class LauncherActivity extends Activity {
                         refresh(Texts.OPTIONS);
                         /* A renderer mode behind this switch ("option") comes or goes with it. */
                         if (spec.modesNeed(o.key)) refresh(Texts.RENDERER, Texts.TEXTURES, Texts.PLAY);
+                        if (spec.partsNeed(o.key)) rescanFiles();
                     }));
                 android.view.View editor = hooks.optionEditor(this, o.key);
                 if (editor != null) card.addView(editor);
             } else if ("choice".equals(o.type)) {
+                java.util.ArrayList<Integer> visible = new java.util.ArrayList<>();
+                for (int i = 0; i < o.choices.size(); ++i)
+                    if (hooks.optionChoiceVisible(this, o.key, o.choices.get(i))) visible.add(i);
+                if (visible.isEmpty()) continue;
+                String effective = visible.contains(o.choices.indexOf(value)) ? value : o.value;
                 /* With sections there are many options: every choice is one row and opens its list. */
                 if (o.choices.size() > (spec.sections.isEmpty() ? 4 : 1)) {
-                    String[] titles = new String[o.choices.size()];
+                    String[] titles = new String[visible.size()];
                     int checked = -1;
-                    String shown = value;
+                    String shown = effective;
                     for (int i = 0; i < titles.length; ++i) {
-                        titles[i] = hooks.optionTitle(this, o.key, o.choices.get(i), Texts.of(this, o.choiceTitles.get(i)));
-                        String problem = hooks.optionProblem(this, o.key, o.choices.get(i));
+                        int original = visible.get(i);
+                        titles[i] = hooks.optionTitle(this, o.key, o.choices.get(original), Texts.of(this, o.choiceTitles.get(original)));
+                        String problem = hooks.optionProblem(this, o.key, o.choices.get(original));
                         if (problem != null) titles[i] += " — " + problem;
-                        if (o.choices.get(i).equals(value)) shown = titles[i];
-                        String about = Texts.of(this, o.choiceHints.get(i));
+                        if (o.choices.get(original).equals(effective)) shown = titles[i];
+                        String about = Texts.of(this, o.choiceHints.get(original));
                         if (!about.isEmpty()) titles[i] += "\n" + about;
-                        if (o.choices.get(i).equals(value)) checked = i;
+                        if (o.choices.get(original).equals(effective)) checked = i;
                     }
                     final int selectedChoice = checked;
                     boolean compact = hooks.compactChoices(o.sectionId);
@@ -2434,14 +2518,14 @@ public final class LauncherActivity extends Activity {
                     card.addView(ui.choice(title, shown, false, true, compact,
                         () -> ui.show(ui.choiceDialog(title, compact ? hint : "")
                             .setSingleChoiceItems(titles, selectedChoice, (dialog, which) -> {
-                                String problem = hooks.optionProblem(this, o.key, o.choices.get(which));
+                                String problem = hooks.optionProblem(this, o.key, o.choices.get(visible.get(which)));
                                 if (problem != null) {
                                     if (selectedChoice >= 0) ((android.app.AlertDialog)dialog).getListView().setItemChecked(selectedChoice, true);
                                     ui.show(ui.dialog().setMessage(problem).setPositiveButton(Texts.t(this, Texts.OK), null));
                                     return;
                                 }
                                 dialog.dismiss();
-                                selectOption(o, o.choices.get(which));
+                                selectOption(o, o.choices.get(visible.get(which)));
                             }).setNegativeButton(Texts.t(this, Texts.CANCEL), null))));
                     if (!compact && !hint.isEmpty()) card.addView(ui.label(hint, 13, ui.muted));
                     continue;
@@ -2449,7 +2533,8 @@ public final class LauncherActivity extends Activity {
                 card.addView(ui.label(Texts.of(this, o.title), 15, ui.text));
                 for (int i = 0; i < o.choices.size(); ++i) {
                     String choice = o.choices.get(i);
-                    card.addView(ui.choice(hooks.optionTitle(this, o.key, choice, Texts.of(this, o.choiceTitles.get(i))), null, choice.equals(value), true, () -> {
+                    if (!hooks.optionChoiceVisible(this, o.key, choice)) continue;
+                    card.addView(ui.choice(hooks.optionTitle(this, o.key, choice, Texts.of(this, o.choiceTitles.get(i))), null, choice.equals(effective), true, () -> {
                         selectOption(o, choice);
                     }));
                 }

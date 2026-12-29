@@ -60,6 +60,8 @@ float ss_view_wider(void) { return wide; }
 int void_net_session_active(void) { return net; }
 int ss_online_active(void) { return online; }
 int ss_split_state(void) { return 0; }
+int ss_modes_onslaught_playing(void) { return 0; }
+void ss_modes_onslaught_debug(uint32_t world) { (void)world; }
 void ss_brake_update(uint32_t world,int driving,int log) {}
 void void_input_screen_size(int *w,int *h) { *w=1280; *h=720; }
 int void_android_display_size(int *w,int *h) { *w=screen_w; *h=screen_h; return 1; }
@@ -78,10 +80,10 @@ struct jni_ops {
     jsize (*GetArrayLength)(JNIEnv*,jfloatArray);
     void (*SetFloatArrayRegion)(JNIEnv*,jfloatArray,jsize,jsize,const jfloat*);
 };
-static jsize array_length(JNIEnv *e,jfloatArray a) { return 35; }
+static jsize array_length(JNIEnv *e,jfloatArray a) { return 76; }
 static void array_set(JNIEnv *e,jfloatArray a,jsize off,jsize n,const jfloat *s) {
-    CHECK(off==0 && n==35);
-    if (!off && n==35) memcpy(a,s,n*sizeof *s);
+    CHECK(off==0 && n==76);
+    if (!off && n==76) memcpy(a,s,n*sizeof *s);
 }
 static const struct jni_ops ops={array_length,array_set};
 static JNIEnv env=&ops;
@@ -191,14 +193,14 @@ static void frame(void) {
     CHECK(MEM8(INPUT+0x26a)==before);
     CHECK(MEM8(INPUT+0x269)==0xad && MEM8(INPUT+0x26b)==0xbc);
 }
-static float report[35];
+static float report[76];
 static uint32_t publish(int scene) {
     ss_race_publish(scene,MEM32(PHASE),0);
     memset(report,0xff,sizeof report);
     Java_org_splitsecond_port_GameActivity_nativeRaceState(&env,0,report);
-    CHECK(!lock && report[30]==(float)replay_token);
+    CHECK(!lock && report[70]==(float)replay_token);
     CHECK(replay_token<=0xffffff);
-    if (!replay_token) CHECK(!report[31] && !report[32] && !report[33] && !report[34]);
+    if (!replay_token) CHECK(!report[71] && !report[72] && !report[73] && !report[74]);
     return replay_token;
 }
 static void tap(uint32_t token) {
@@ -265,10 +267,10 @@ static void played(void) {
     CHECK(MEM8(OUTPUT+0x57e)==1 && MEM8(OUTPUT+0x588)==1 && !publish(9));
 }
 static void geometry(float xscale,float yscale) {
-    CHECK(fabsf(report[31]-(.5f+4.f/1280*xscale))<.00001f);
-    CHECK(fabsf(report[32]-(.5f+(111.f/720-.5f)*yscale))<.00001f);
-    CHECK(fabsf(report[33]-170.f/1280*xscale)<.00001f);
-    CHECK(fabsf(report[34]-42.f/720*yscale)<.00001f);
+    CHECK(fabsf(report[71]-(.5f+4.f/1280*xscale))<.00001f);
+    CHECK(fabsf(report[72]-(.5f+(111.f/720-.5f)*yscale))<.00001f);
+    CHECK(fabsf(report[73]-170.f/1280*xscale)<.00001f);
+    CHECK(fabsf(report[74]-42.f/720*yscale)<.00001f);
 }
 
 int main(void) {
@@ -284,7 +286,7 @@ int main(void) {
     tap(offer()); played();
     CASE("wreck with HUD state 0 and AI driver");
     MEM32(OVERLAY+8)=0; MEM8(DRIVER+16)=1;
-    t=offer(); CHECK(report[29]==1); tap(t); played();
+    t=offer(); CHECK(report[69]==1); tap(t); played();
     CASE("repeat taps, one playback");
     t=offer(); tap(t); tap(t); tap(t); played(); tap(t); frame();
     CHECK(starts==1 && !MEM8(OUTPUT+0x588));
@@ -334,5 +336,18 @@ int main(void) {
     offer(); buttons(0x100,0x100,1); played(); CHECK(MEM8(INPUT+0x26a)==1);
     CASE("simultaneous LB and tap preserve pad input");
     tap(offer()); buttons(0x100,0x100,1); played(); CHECK(MEM8(INPUT+0x26a)==1);
+    CASE("Onslaught uses the first live missile, independently of track powers");
+    MEM32(0xd03970)=4;
+    MEM32(LOGIC+0x18)=1; MEM32(LOGIC+0x1c)=PLAYER; MEM32(PLAYER)=CAR;
+    MEM32(CAR+0xa4+4*4)=BLOCK; MEM32(BLOCK)=0xba6ba8; MEM32(BLOCK+0x2c)=ICON;
+    MEM8(ICON+0x40c)=1;
+    CHECK(!counter_ready(WORLD));
+    MEMF(ICON+12+31*32+0x1c)=1; MEM32(ICON+12+31*32+0x10)=8;
+    CHECK(counter_ready(WORLD)==2 && !levels_ready(WORLD));
+    MEMF(ICON+12+0x1c)=1; MEM32(ICON+12+0x10)=7;
+    CHECK(counter_ready(WORLD)==1);
+    MEM8(ICON+0x40d)=1; CHECK(!counter_ready(WORLD));
+    MEM8(ICON+0x40d)=0; MEM8(ICON+0x40c)=0; CHECK(!counter_ready(WORLD));
+    MEM8(ICON+0x40c)=1; MEM32(SESSION+0xd0)=1; CHECK(!counter_ready(WORLD));
     return (int)failure;
 }

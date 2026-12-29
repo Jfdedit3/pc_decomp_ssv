@@ -124,6 +124,10 @@ public final class Launch {
         return p != null && !Install.mount(activity, distribution, p).isEmpty();
     }
 
+    static boolean partEnabled(Context context, Spec.Part p) {
+        return p.enabledOption.isEmpty() || !"0".equals(option(context, p.enabledOption));
+    }
+
     public static boolean mounted(Context context, String distribution, String part) {
         Spec.Distribution d = Spec.get(context).distribution(distribution);
         Spec.Part p = d == null ? null : d.part(part);
@@ -258,13 +262,17 @@ public final class Launch {
         if (distribution.intro) set("PORT_SKIP_INTRO", skipIntro() ? "1" : "0");
         java.util.List<String> partIds = new java.util.ArrayList<>();
         for (Spec.Part p : distribution.parts) {
-            partIds.add(p.id);
-            File folder = Install.folder(activity, spec, distribution, p);
-            set("PORT_PART_" + p.id.toUpperCase(Locale.ROOT), folder.getAbsolutePath());
-            String mount = Install.mount(activity, distribution, p);
             String id = p.id.toUpperCase(Locale.ROOT);
             set("PORT_MOUNT_" + id, "");
             set("PORT_MOUNT_FD_" + id, "");
+            if (!partEnabled(activity, p)) {
+                set("PORT_PART_" + id, "");
+                continue;
+            }
+            partIds.add(p.id);
+            File folder = Install.folder(activity, spec, distribution, p);
+            set("PORT_PART_" + id, folder.getAbsolutePath());
+            String mount = Install.mount(activity, distribution, p);
             if (!mount.isEmpty()) {
                 /* The archive's descriptor, opened here and left open for the process: the game's file
                    layer (native/zipmount.c) reads it in place, whatever provider the archive came from. */

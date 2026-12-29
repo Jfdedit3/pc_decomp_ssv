@@ -91,7 +91,7 @@ def off_sequence(lib):
 
 
 def check_ring(lib):
-    for cap in (30, 45, 60):
+    for cap in (30, 45, 60, 120):
         lib.reset(cap, 0)
         for first in (0, 1, 179, 359):
             for requested in (0, 1, 359, 360, 361, 720, 1440, 0x7FFFFFFF):
@@ -116,6 +116,26 @@ def check_contacts(lib):
         assert value >> 16 == 16, ('stack', value)
 
 
+def check_quarters(lib):
+    lib.reset(120, 1)
+    lib.quarter_mode()
+    total = 0
+    for contacts in (1, 0, 2, 1, 0, 3) * 20:
+        total += contacts
+        value = lib.contact_update(contacts)
+        assert value & 255 == total & 255, ('quarter contact', value, total)
+        assert (value >> 8) & 255 == total & 255, ('quarter effect', value, total)
+        assert value >> 16 == 16, ('quarter stack', value)
+    lib.reset(120, 1)
+    lib.quarter_mode()
+    ticks = 0
+    for n in (1, 1, 2, 1, 3, 1, 1) * 20:
+        ticks += n
+        value = lib.fifth_update(n)
+        assert value & 65535 == ticks // 4, ('quarter timeline', value, ticks)
+        assert value >> 16 == 12, ('quarter ret 8', value)
+
+
 def check_fifth(lib):
     lib.reset(60, 1)
     cars = 0
@@ -135,7 +155,8 @@ def run():
             reference = off_sequence(libs['fda0c56'])
             tests = [('option-off tick sequences including slow replay', lambda lib: _equal(off_sequence(lib), reference)),
                      ('pose ring duration', check_ring), ('contact and event lifecycle', check_contacts),
-                     ('fifth timeline and ret 8', check_fifth)]
+                     ('fifth timeline and ret 8', check_fifth),
+                     ('120 slow quarter contacts and fifth timeline', check_quarters)]
             for label, test in tests:
                 test(libs['current'])
                 try:

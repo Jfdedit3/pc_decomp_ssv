@@ -131,11 +131,11 @@ int _fltused;
         ecx.value=0x1000;u32(0x1004,0x4000);mem[0x4008]=1
         u32(0x1014,0x2000);f32(0x2014,0.3)
         scale=C.c_float.in_dll(lib,'test_scale')
-        for mode,s in [(0,0),(0,1),(0,.5),(0,0),(0,.1),(0,0),(1,.5),(2,.5)]:
+        for mode,s in [(0,0),(0,1),(0,.5),(0,0),(0,.1),(0,0),(1,.5),(2,.5),(0,.25),(0,.125)]:
             lib.ss_boa_set(0,mode);scale.value=s;lib.ss_boa_motion_blur(observe_blur)
             assert abs(f32(0x2014)-.3)<1e-6
-        assert len(observed)==8
-        assert all(abs(a-b)<1e-6 for a,b in zip(observed,[.3,.3,.6,.6,1.2,1.2,.3,0]))
+        assert len(observed)==10
+        assert all(abs(a-b)<1e-6 for a,b in zip(observed,[.3,.3,.6,.6,1.2,1.2,.3,0,1.2,1.2]))
         # Disabled passes and null parameters call through without touching low memory.
         for enabled,p in ((0,0x2000),(0,0),(1,0)):
             mem[0x4008]=enabled;u32(0x1014,p)

@@ -19,7 +19,7 @@ __declspec(dllexport) unsigned whole(float *remainder, float ticks)
 
 __declspec(dllexport) int due(unsigned long long now, unsigned long long previous)
 {
-    return ss_fps_ai_due(now, previous);
+    return ss_fps_ai_due(now * 2, previous * 2);
 }
 
 __declspec(dllexport) int replay_fast(double rate)

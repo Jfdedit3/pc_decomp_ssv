@@ -25,7 +25,8 @@ final class Spec {
 
     static final class Part {
         String id, folder, marker, folderGroup = "", fallbackFolder = "";
-        Object title, folderTitle;
+        Object title, folderTitle, firstArchiveOffer;
+        String enabledOption = "";
         boolean fixed, mount, optional;
         List<String> required = new ArrayList<>();
         Map<String, Long> sizes = new LinkedHashMap<>();
@@ -291,6 +292,10 @@ final class Spec {
                 part.folderGroup = p.optString("folderGroup", "");
                 part.folderTitle = p.opt("folderTitle") != null ? p.opt("folderTitle") : dist.title;
                 part.optional = p.optBoolean("optional", false);
+                if (part.optional) {
+                    part.enabledOption = p.optString("enabledOption", "");
+                    part.firstArchiveOffer = p.opt("firstArchiveOffer");
+                }
                 part.fixed = p.optBoolean("fixed", false);
                 part.mount = p.optBoolean("mount", false);
                 strings(p.optJSONArray("required"), part.required);
@@ -461,6 +466,12 @@ final class Spec {
     Option option(String key) {
         for (Option o : options) if (o.key.equals(key)) return o;
         return null;
+    }
+
+    boolean partsNeed(String key) {
+        for (Distribution d : distributions) for (Part p : d.parts)
+            if (key.equals(p.enabledOption)) return true;
+        return false;
     }
 
     /** Whether a renderer mode needs this option on (its "option"): changing it changes the modes. */

@@ -34,6 +34,8 @@ import test_play_button
 import test_launch_handoff
 import test_touch_refresh
 import test_file_scan
+import test_first_archive
+import test_port_options
 import test_renderer_hook
 import test_gog_nomedia
 import test_recents
@@ -400,6 +402,8 @@ def main():
             ("recents", lambda: test_recents.check(ROOT, folder)),
             ("touch_refresh", lambda: test_touch_refresh.check(ROOT, folder)),
             ("file_scan", lambda: test_file_scan.check(ROOT, folder)),
+            ("first_archive", lambda: test_first_archive.check(ROOT, folder)),
+            ("port_options", lambda: test_port_options.check(ROOT, folder)),
             ("renderer_hook", lambda: test_renderer_hook.check(ROOT, folder)),
             ("gog_nomedia", lambda: test_gog_nomedia.check(ROOT, folder)),
             ("renderer_failure", lambda: test_renderer_failure.check(ROOT, folder)),

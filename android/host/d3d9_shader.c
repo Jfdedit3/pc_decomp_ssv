@@ -23,6 +23,7 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "d3d9_def_arrays.inc"
 
 static void_com_class shader_class_vs, shader_class_ps;
 static void forget_shader(d3d_shader *shader);
@@ -844,6 +845,12 @@ static program_t *link_program(d3d_shader *vs, d3d_shader *ps, uint32_t bgra_mas
             (unsigned long long)(ps && ps->lib ? ps->lib->bytecode_key : 0), srgb_key >> 16, srgb_key & 0xffffu);
     }
     glUseProgram(p->gl);
+    if (d3d_bind_def_arrays(p->gl,vs)) {
+        static unsigned def_logs;
+        if (def_logs++<24)
+            void_log("[d3d9] DEF arrays initialized vs=%016llX cached=%d",
+                     (unsigned long long)vs->code_key,cached);
+    }
     p->loc_vs_f = glGetUniformLocation(p->gl, "vs_uniforms_vec4");
     p->loc_vs_i = glGetUniformLocation(p->gl, "vs_uniforms_ivec4");
     p->loc_vs_b = glGetUniformLocation(p->gl, "vs_uniforms_bool");

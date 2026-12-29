@@ -101,6 +101,25 @@ final class ImmersiveCheck {
         is(ImmersiveTouch.powerAt(W * .56f, H * .79f, s, 1, W, H, D) == 0, "red end while only blue is ready");
         is(ImmersiveTouch.powerAt(W * .44f, H * .80f, s, 2, W, H, D) == 0, "blue part while only red is ready");
         is(ImmersiveTouch.powerAt(W * .47f, H * .80f, s, 0, W, H, D) == 0, "nothing ready");
+        s[ImmersiveTouch.ONSLAUGHT] = 1;
+        s[0] = 12;
+        int last = ImmersiveTouch.BAR - 5;
+        s[last] = 2; s[last+1] = .15f; s[last+2] = .42f;
+        is(ImmersiveTouch.powerAt(W * .15f, H * .42f, s, 2, W, H, D) == 2, "Onslaught: twelfth missile icon");
+        is(ImmersiveTouch.barAt(W * .15f, H * .42f, s, 2, W, H, D) == 0, "bar alone ignores missiles");
+        is(ImmersiveTouch.barAt(W * .5f, H * .5f, s, 2, W, H, D) == 0, "bar stays below the car");
+        s[0] = 3;
+        is(ImmersiveTouch.powerAt(W * .55f, H * .79f, s, 1, W, H, D) == 1, "Onslaught: blue counter from red side");
+        is(ImmersiveTouch.powerAt(W * .44f, H * .80f, s, 2, W, H, D) == 2, "Onslaught: red counter from blue side");
+        is(ImmersiveTouch.powerAt(W * .54f, H * .79f, s, 3, W, H, D) == 2, "Onslaught: choose red at full charge");
+        is(ImmersiveTouch.powerAt(W * .47f, H * .80f, s, 0, W, H, D) == 0, "Onslaught: no charge");
+        t = zones(true);
+        t.down(7, 120, H * .7f, 50, s, 1);
+        is(t.down(8, W * .49f, H * .76f, 60, s, 1) == 1 && t.steer() == -1 && !t.brake(),
+            "Onslaught: a second finger can counter while steering");
+        t.up(8, 70);
+        is(t.steer() == -1 && !t.brake(), "Onslaught: counter release preserves steering");
+        s[ImmersiveTouch.ONSLAUGHT] = 0;
         s[ImmersiveTouch.BAR + 2] = s[ImmersiveTouch.BAR + 6] = 0;
         is(ImmersiveTouch.powerAt(W * .46f, H * .80f, s, 3, W, H, D) == 0, "a hidden bar");
         /* the size of a finger */

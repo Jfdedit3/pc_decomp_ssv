@@ -3,7 +3,7 @@
 The PC version of Split/Second: Velocity on Android ARM64 through static x86 recompilation, with native
 touch controls, a Direct3D 9 to OpenGL ES renderer and native AAudio sound.
 
-**Current version: 0.2-dev.** This is an experimental port for sideloading. The original program and its
+**Current version: 0.3-dev.** This is an experimental port for sideloading. The original program and its
 middleware are translated from x86 to C ahead of time and compiled with the Android NDK. A local Win32
 compatibility host runs the original menus, races, power plays, sound and saves.
 
@@ -18,22 +18,27 @@ The port is compatible with **Split/Second: Velocity, the European DVD release f
 | Base game | Season, quick play, split screen and LAN races |
 | DLC vehicles | Supported: the 11 add-on cars |
 | DLC map Quarry | Supported, together with its Survival arena Minepit Park |
+| Extra modes (experimental) | Deadline and Onslaught in quick play, Survival Race and Onslaught in split screen |
 
 The launcher shows the Quarry add-on as a separate part of the game data and checks that its nine files are
-complete. The base game starts without them.
+complete. You can turn it off without losing progress. The extra modes require a separate ZIP archive.
+Both add-ons are optional.
 
 Languages: English, French, Italian, German, Spanish, Russian and Polish (the videos have no Polish speech).
 Language support depends on the files in your copy.
 
 ## Features
 
-- Two touch layouts. *Immersive* has no buttons: gas is automatic, a touch brakes, and you steer by tilting
-  the phone or with the edges of the screen, with adjustable brake help before corners. *Classic* has movable
-  buttons and a stick, arrows, a steering wheel or tilt. You can adjust the size and opacity of each
-  button, tap the brake while steering to drift, and double-tap the accelerator to hold it down.
+- Three touch layouts. *Immersive* uses automatic acceleration, touch braking and tilt or screen-edge
+  steering. *Classic* has movable buttons and a stick, arrows, a steering wheel or tilt. Adjust the size
+  and opacity of each button, tap the brake while steering to drift, or double-tap the accelerator to
+  keep it engaged after braking or drifting. *Arrows + auto gas* combines steering arrows with automatic
+  acceleration and a brake pedal. Optional corner assistance adjusts to your car and speed.
 - Gamepads with vibration. In split screen the gamepad drives player 2 and touch drives player 1.
-- Frame rate limit from 30 (as in the original) to 60, four quality levels, automatic or fixed 3D resolution,
-  adjustable field of view, FXAA, sharpening and individual settings for shadows, motion blur and camera shake.
+- Frame rate limits from 30 to 60 FPS, plus 75, 90 and 120 FPS for solo races on compatible displays.
+  The default is 60 FPS. The optional FPS counter can show a graph.
+- Four quality levels, automatic or fixed 3D resolution, adjustable field of view, FXAA, sharpening
+  and individual settings for shadows, motion blur and camera shake.
 - Stereo sound by default, optional 5.1 output on supported devices and a legacy stereo mode.
 - Game files from a folder or a ZIP archive. A stored (uncompressed) ZIP can be played without unpacking.
 - LAN races between Android devices. Experimental online play through back-on-air is off by default.

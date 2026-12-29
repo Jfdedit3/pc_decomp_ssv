@@ -1431,23 +1431,16 @@ static void pad_moved(void)
     pad_latched[0] = pad_latched[1] = 0;
     ++pad_packet;
 }
-/* Brake help before corners (ss_brake.c), amount: 0 none, 1 no gas, up to 2 full brake. The immersive layout sends its strength with every state (three bits
+/* Brake help before corners (ss_brake.c), amount: 0 none, 1 no gas, up to 2 full brake. Auto-throttle layouts send their strength with every state (three bits
  * from 0x100000), nothing else does; the player's own brake and every other source stay as they are. */
 static int brake_level;
 static float brake_amount;
 int void_input_brake_level(void)
 {
     pthread_mutex_lock(&input_lock);
-    int level = pad_split || pad_sources[0].rt < .5f ? 0 : brake_level;
+    int level = pad_split || pad_sources[0].rt <= .5f || pad_sources[0].lt > 0 ? 0 : brake_level;
     pthread_mutex_unlock(&input_lock);
     return level;
-}
-float void_input_brake_steer(void)
-{
-    pthread_mutex_lock(&input_lock);
-    float steer = pad_sources[0].lx;
-    pthread_mutex_unlock(&input_lock);
-    return steer;
 }
 void void_input_brake_help(float amount)
 {
@@ -1486,7 +1479,7 @@ void void_input_brake_sample(float out[3])
 int void_input_split(int on, int fixed, uint32_t gas[2])
 {
     pthread_mutex_lock(&input_lock);
-    if (on != pad_split) { pad_split = on; pad_two = pad_late = 0; pad_seen[0] = pad_here; pad_seen[1] = 0; pad_moved(); }
+    if (on != pad_split) { brake_amount = 0; pad_split = on; pad_two = pad_late = 0; pad_seen[0] = pad_here; pad_seen[1] = 0; pad_moved(); }
     pad_fixed = fixed;
     int state = pad_split ? pad_seen[pad_two && !pad_late] | pad_two << 1 | pad_late << 2 : 0;
     memcpy(gas, pad_gas, sizeof pad_gas); memset(pad_gas, 0, sizeof pad_gas);
@@ -1509,6 +1502,7 @@ void void_input_drive_active(int active)
     if (active) return;
     pthread_mutex_lock(&input_lock);
     memset(pad_sources, 0, sizeof pad_sources);
+    brake_level = 0; brake_amount = 0;
     pad_menu = pad_latched[0] = pad_latched[1] = pad_held[0] = pad_held[1] = 0;
     menu_clear();
     pad_smoothed_x=0; pad_sample_ns=0;
@@ -1582,7 +1576,11 @@ void void_input_controller(uint32_t buttons, float lx, float ly, float rx, float
     if (which && (here || buttons & 0x80000u)) pad_seen[which-1] = here;
     if (which == 2 && here && pad_split && !pad_two) { pad_two = 1; pad_late = pad_fixed; if (!pad_late) pad_moved(); }
     if (which) pad_held[which-1] &= buttons;
-    else { int level = (int)(buttons >> 20 & 7); brake_level = level <= 4 ? level : 0; }
+    else {
+        int level = (int)(buttons >> 20 & 7);
+        if (level != brake_level || !level || lt > 0 || rt <= .5f) brake_amount = 0;
+        brake_level = level <= 4 ? level : 0;
+    }
     if (pad_player(which) >= 0) pad_latched[pad_player(which)] |= fresh;
     *source = (ss_pad_source){(uint16_t)buttons, ss_clamp(lx,-1,1), ss_clamp(ly,-1,1),
         ss_clamp(rx,-1,1), ss_clamp(ry,-1,1), ss_clamp(lt,0,1), ss_clamp(rt,0,1)};

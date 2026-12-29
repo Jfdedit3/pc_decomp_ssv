@@ -87,6 +87,7 @@ public class HandoffCheck extends Activity {
     boolean probeDecides(Spec.Distribution d){return false;}void setBusy(Object text){}void setBusy(int section,String text){}
     void initialize(boolean migration){throw new AssertionError();}void resumeFolderPicker(){}
     boolean hyperOsTip(){return false;}boolean rendererFailureOffer(){return false;}void build(){throw new AssertionError();}
+    boolean firstArchiveOffer(){return false;}
 ''' + gates + "\n" + methods + r'''
     static void heldUntilHidden(HandoffCheck c){
         assert c.finishAfterLaunch&&!c.finished&&!c.idle();

@@ -28,6 +28,7 @@ static uint32_t memory[0xE00000/4];
 #define ADDR(a) ((uint8_t *)memory+(uint32_t)(a))
 #define MEM32(a) (*(uint32_t *)ADDR(a))
 #define MEM8(a) (*ADDR(a))
+#define MEMF(a) (*(float *)ADDR(a))
 static uint32_t g_eax,g_ebx,g_ecx,g_edx,g_esi,g_edi,g_ebp,g_esp;
 #define eax g_eax
 #define ebx g_ebx
@@ -77,6 +78,17 @@ static int fps_lock,half_step;
 static float step_scale;
 static uint64_t fake_now;
 static int target=60,active=1,retry_once,log_lines;
+static int trace_fast;
+static unsigned replay_trace_left;
+static void replay_phase(const char *phase,uint32_t m,unsigned value) {(void)phase;(void)m;(void)value;}
+static int fps_target=60,fast_epoch,fast_effective,fast_cadence,fast_grants,fast_step;
+static void fast_present(int picture,int slowmo) {(void)picture;(void)slowmo;}
+static int fast_clock_eligible(uint32_t ctrl) {(void)ctrl;return 0;}
+static int fast_eligible(uint32_t ctrl) {(void)ctrl;return 0;}
+static uint32_t fast_controller;
+static uint32_t controller,final_ticks,fast_play_units,replay_batch_stack;
+static uint64_t fast_frame_origin;
+static void fractional_frame(unsigned ticks) {(void)ticks;}
 struct timespec { time_t tv_sec; long tv_nsec; };
 static int errno;
 #define EINTR 4
@@ -135,12 +147,14 @@ API unsigned picture(unsigned ns,int slow,int replay) {
     port_fps_present();return present_ticks;
 }
 API unsigned logs(void) {return log_lines;}
+API void quarter_mode(void) {step_scale=0.25f;}
 API unsigned request(unsigned ticks,unsigned cap,unsigned first) {
     g_ecx=0x2000;g_esp=0x1000;MEM32(g_esp+4)=ticks;
     MEM32(g_ecx+0x128)=360;MEM32(g_ecx+0x124)=first;
     MEM32(g_ecx+0x120)=360;MEM32(g_ecx+0x11C)=0x4000;
     for(unsigned i=0;i<360;++i) {
-        unsigned grant=(i+1)*60/cap-i*60/cap;
+        unsigned rate=cap>60?cap:60;
+        unsigned grant=(i+1)*rate/cap-i*rate/cap;
         if(i%31==0) grant+=3; /* dropped pictures */
         MEM32(0x4000+i*12+8)=grant;
     }

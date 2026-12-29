@@ -105,6 +105,7 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeUpscalerStat
 }
 static float selected_refresh = 60;
 static uint32_t display_rates[32] = {60}, display_rate_count = 1;
+static float display_max_refresh = 60;
 static uint32_t refresh_request;
 
 uint32_t void_android_refresh_rate(int index)
@@ -150,14 +151,17 @@ JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeDisplayRates
     (*env)->GetFloatArrayRegion(env, rates, 0, count, values);
     if ((*env)->ExceptionCheck(env)) return;
     uint32_t rounded[32], used = 0;
+    float max_refresh = 0;
     for (jsize i = 0; i < count; ++i) {
         if (!isfinite(values[i]) || values[i] < 1 || values[i] > 1000) return;
+        if (values[i] > max_refresh) max_refresh = values[i];
         uint32_t rate = (uint32_t)lroundf(values[i]);
         if (!used || rounded[used - 1] != rate) rounded[used++] = rate;
     }
     pthread_mutex_lock(&window_lock);
     memcpy(display_rates, rounded, used * sizeof *rounded);
     display_rate_count = used;
+    display_max_refresh = max_refresh;
     selected_refresh = selected;
     pthread_mutex_unlock(&window_lock);
 }
@@ -798,11 +802,11 @@ static void *run_game(void *unused)
     return NULL;
 }
 
-/* Port frame limits: 30 (stock), 40, 45, 50, 60; anything else is the default 60. */
+/* Port frame limits: 30 (stock), 40, 45, 50, 60, 75, 90, 120; anything else is the default 60. */
 static float port_fps_allowed(float fps)
 {
     float r = roundf(fps);
-    if (fabsf(fps - r) < .01f && (r == 30.0f || r == 40.0f || r == 45.0f || r == 50.0f || r == 60.0f)) return r;
+    if (fabsf(fps - r) < .01f && (r == 30.0f || r == 40.0f || r == 45.0f || r == 50.0f || r == 60.0f || r == 75.0f || r == 90.0f || r == 120.0f)) return r;
     return 60.0f;
 }
 
@@ -810,6 +814,12 @@ static int configure_fps(float fps)
 {
     if (!isfinite(fps) || fps < .001f || fps > 1000.0f) return EINVAL;
     fps = port_fps_allowed(fps);
+    if (fps > 60.0f) {
+        pthread_mutex_lock(&window_lock);
+        int supported = display_max_refresh >= fps - 1.0f;
+        pthread_mutex_unlock(&window_lock);
+        if (!supported) fps = 60.0f;
+    }
     selected_fps = fps;
     port_fps_set_target((int)fps);
     extern void crashday_adpf_set_target(float fps);

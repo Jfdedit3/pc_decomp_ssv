@@ -758,12 +758,15 @@ COM_METHOD(dev, CreateOffscreenPlainSurface, 7)
     return D3D_OK;
 }
 
+#include "ss_modes_draw.inc"
+
 COM_METHOD(dev, SetRenderTarget, 3)
 {
     d3d_device *d = DEV;
     uint32_t index = ARG(1);
     if (index > 3 || (index == 0 && !ARG(2))) return D3DERR_INVALIDCALL;
     d3d_surface *s = (d3d_surface *)host_or_null(ARG(2));
+    if (!index && s != d->rt[0] && deadline_draws) deadline_pass_end(d);
     d3d_lockshadow_invalidate(s ? s->container : NULL);
     if (bind_surface(&d->rt[index], s)) d->fbo_dirty = 1;
     if (index == 0) set_default_viewport(d, s);
@@ -784,6 +787,7 @@ COM_METHOD(dev, GetRenderTarget, 3)
 COM_METHOD(dev, SetDepthStencilSurface, 2)
 {
     d3d_device *d = DEV;
+    if (deadline_draws && d->ds && d->ds->com.guest != ARG(1)) deadline_pass_end(d);
     if (bind_surface(&d->ds, (d3d_surface *)host_or_null(ARG(1)))) d->fbo_dirty = 1;
     return D3D_OK;
 }
@@ -1136,6 +1140,8 @@ COM_METHOD(dev, DrawIndexedPrimitive, 7)
     uint32_t primitive = ARG(1), base = ARG(2), min_index = ARG(3), vertices = ARG(4), start_index = ARG(5), count = ARG(6);
     if (!count) return D3D_OK;
     (void)vertices;
+    if (atomic_load_explicit(&ss_modes_drawing, memory_order_relaxed) && d->ds && !d->rt[1] && d->st.rs[7])
+        ++deadline_draws;
     d3d_gl_draw(d, primitive, 0, vertex_count_for(primitive, count), count, 1, base, start_index, min_index, NULL, 0, NULL, 0);
     return D3D_OK;
 }

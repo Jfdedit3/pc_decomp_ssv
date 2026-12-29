@@ -40,26 +40,30 @@ public final class DriftTapCheck {
             tap.apply(false,0,1,9001+pulse,true);
             check(tap.rt==0,"manual layout never invents gas");
             tap.apply(true,1,1,10000,false);
-            check(tap.lt==1 && tap.rt==1,"disabled preserves the old shared-axis mapping");
+            check(tap.lt==1 && tap.rt==0,"manual brake wins with drift pulses disabled");
+            tap.apply(false,1,1,10020,false);
+            check(tap.lt==0 && tap.rt==1,"disabled pulse has immediate gas return");
         }
-        GasCruise gas=new GasCruise();DriftTap tap=new DriftTap(80);
-        lock(gas,0);check(gas.locked(),"fixture gas latched");
-        tap.brakeDown(gas,7,1,true);tap.brake(true,1,1000,true);
-        check(gas.locked(),"quick drift tap preserves latched gas");
-        tap.brakeUp(gas,7);tap.brake(false,1,1020,true);
-        check(gas.locked() && tap.brake(false,1,1080,true)==0,"gas returns after drift pulse");
-        tap.brakeDown(gas,7,1,true);tap.brake(true,1,2000,true);tap.brake(true,1,2080,true);
-        check(!gas.locked(),"held brake cancels cruise");lock(gas,2200);
-        check(!gas.locked(),"brake ownership still prevents gas latch");
-        tap.brakeUp(gas,7);tap.brake(false,0,2400,true);lock(gas,2500);
-        check(gas.locked(),"released hold balances cruise brake count");
-        tap.brakeDown(gas,7,1,true);tap.brake(true,1,3000,true);
-        tap.brakeDown(gas,8,1,true);check(!gas.locked(),"two brake fingers cancel cruise");
-        tap.brakeUp(gas,7);lock(gas,3100);check(!gas.locked(),"second brake finger still owns brake");
-        tap.brakeUp(gas,8);lock(gas,3400);check(gas.locked(),"two brake fingers release cleanly");
-        tap.cancel();tap.brakeDown(gas,7,1,true);tap.brake(true,1,4000,true);
-        tap.brake(true,1,4010,false);check(!gas.locked(),"live disable returns to ordinary cruise cancellation");
-        tap.brakeUp(gas,7);lock(gas,4200);check(gas.locked(),"live disable balances brake ownership");
+        for (boolean drift : new boolean[]{true,false}) for (int duration : new int[]{20,149,150,151,2000})
+            for (float initial : new float[]{0,1}) {
+                GasCruise gas=new GasCruise(); DriftTap tap=new DriftTap(150);
+                lock(gas,0); check(gas.locked(),"fixture gas latched");
+                gas.brakeDown();
+                tap.apply(true,1,initial,1000,drift);
+                check(tap.lt==1 && tap.rt==0,"braking cuts locked throttle");
+                tap.apply(true,1,1,1000+duration,drift);
+                check(tap.lt==1 && tap.rt==0 && gas.locked(),"braking preserves lock");
+                gas.brakeUp();
+                tap.apply(false,gas.locked()?1:0,1,1000+duration,drift);
+                boolean pulse=drift && duration<150;
+                check(tap.lt==(pulse?1:0) && tap.rt==(pulse?0:1),"return follows pulse or release");
+                tap.apply(false,gas.locked()?1:0,1,1000+Math.max(150,duration),drift);
+                check(tap.lt==0 && tap.rt==1,"gas restored even when brake precedes steering");
+                check(tap.blocksHelp(2000)==pulse,"only drift entry suppresses corner assistance");
+                gas.down(2,4100);gas.up(2,4150,true);
+                tap.apply(false,gas.locked()?1:0,1,4200,drift);
+                check(tap.rt==0,"explicit unlock survives completion");
+            }
         String[] languages={"english","russian","german","polish","french","italian","spanish"};
         for(String key:new String[]{"Tap while steering: drift","Tap the touch brake while steering for a short drift pulse."})
             for(String language:languages) {

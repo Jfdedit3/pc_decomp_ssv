@@ -63,7 +63,7 @@ MOJO_SOURCES = [
     "profiles/mojoshader_profile_d3d.c", "profiles/mojoshader_profile_bytecode.c", "mojoshader_effects.c",
 ]
 HOST_SOURCES = [
-    "ss_native_lib.c", "ss_ui_touch.c", "ss_pad_labels.c", "ss_pad_prompts.c", "ss_race.c", "ss_brake.c", "ss_camera.c", "ss_scene.c",
+    "ss_native_lib.c", "ss_ui_touch.c", "ss_pad_labels.c", "ss_pad_prompts.c", "ss_race.c", "ss_brake.c", "ss_camera.c", "ss_scene.c", "ss_modes.c",
     "ss_native_inflate.c",
     "ss_native_cull.c", "ss_native_sort.c", "ss_native_lzss.c", "ss_native_sampler.c", "ss_native_mopp.c",
     "ss_native_solver.c", "ss_native_mesh.c", "ss_native_spline.c", "ss_native_input.c",
@@ -160,10 +160,18 @@ def skip_dead_debug_prints(text):
 # The lifted body stays as <name>_lifted; userdata option native-kernels=0 (SS_NATIVE_KERNELS) selects it.
 NATIVE_KERNELS = {
     0x00AB2D30: "ss_replay_camera",
+    0x0086DC10: "ss_audio_bank_cached",
     0x0047F560: "ss_online_menu",
     0x007BBF50: "ss_fps_replay", 0x004B5080: "ss_fps_controller",
     0x007BBEC0: "ss_fps_replay_request",
+    0x007BB8D0: "ss_fps_replay_consume",
     0x004B0B60: "ss_fps_start",
+    0x004CD070: "ss_fps_director", 0x004B2760: "ss_fps_race",
+    0x004B2210: "ss_fps_pause",
+    0x004EB610: "ss_fps_helicopter_tilt",
+    0x008CFC40: "ss_fps_vertical_damping",
+    0x00454C60: "ss_fps_screen", 0x004D6150: "ss_fps_dpad",
+    0x0079DCA0: "ss_fps_replay_pose",
     0x0057DBD0: "ss_fps_timeline", 0x00581E00: "ss_fps_timeline",
     0x00581F60: "ss_fps_timeline", 0x00582E80: "ss_fps_timeline",
     0x00582220: "ss_fps_timeline",
@@ -186,12 +194,31 @@ NATIVE_KERNELS = {
     0x00474220: "ss_fps_turntable", 0x00857630: "ss_fps_engine_sound",
     # The roll of the camera against a tilted phone (android/host/ss_camera.c).
     0x004B8EC0: "ss_camera_views",
+    # Optional solo Deadline overlay (android/host/ss_modes.c).
+    0x0077A980: "ss_modes_menu", 0x0077AC40: "ss_modes_tracks",
+    0x004868B0: "ss_modes_movie_id", 0x004797A0: "ss_modes_movie",
+    0x004453A0: "ss_modes_start", 0x00445490: "ss_modes_tick", 0x007CBCE0: "ss_modes_hud",
+    0x0078D880: "ss_modes_select", 0x00A15DF0: "ss_modes_text",
+    0x008025E0: "ss_modes_results", 0x00824850: "ss_modes_drift",
+    0x004EE4B0: "ss_modes_target",
+    0x0042A960: "ss_modes_air_reset", 0x0044BBB0: "ss_modes_air_rank",
+    0x0042ABD0: "ss_modes_air_score",
+    0x004EE380: "ss_modes_air_leader", 0x00442D10: "ss_modes_air_end",
+    0x0055A630: "ss_modes_air_dials",
+    0x00401350: "ss_modes_audio_mount",
+    0x007EC640: "ss_modes_blue_impact",
 }
 # Loops inside a lifted function: the entry is called at the label with the registers in the CPU context, may
 # advance them (the x87 stack stays as it is), and the lifted code goes on at the label from there. With exits the
 # entry returns 0 to go on at the label or n for exits[n - 1]. That jump is an asm goto because a C branch would
 # change the function's profile hash, and the lifted rest would lose its profile.
 NATIVE_BLOCKS = {
+    (0x004EFC00, 0x004F05DF): ("ss_modes_air_wave",),
+    (0x008025E0, 0x008026E7): ("ss_modes_dnf",),
+    (0x00805C10, 0x00805CDE): ("ss_modes_objective",),
+    (0x00802FD0, 0x008033EE): ("ss_modes_icon",),
+    # JustMadeActive jumps into 808560 at 808A82. The lift embeds that tail.
+    (0x00808890, 0x008085E3): ("ss_modes_finish",),
     (0x005747B0, 0x0057487E): ("ss_native_lzss",),
     (0x006BF520, 0x006BF6CB): ("ss_native_solver_rows",), (0x006BF520, 0x006C512A): ("ss_native_solver_bodies",),
     (0x006E8C60, 0x006E8FF0): ("ss_native_pair_boxes", 0x006E9B80, 0x006E9046),

@@ -23,7 +23,8 @@ final class GasCruise {
         finger = -1; second = unlockOnUp = false;
         return latch;
     }
-    void brakeDown() { ++brakes; locked = false; firstUp = -1; second = false; }
+    /** Braking overrides the pedal output, but keeps an existing gas lock. */
+    void brakeDown() { ++brakes; firstUp = -1; second = false; }
     void brakeUp() { if (brakes > 0) --brakes; }
     void abandon(int id) { if (finger == id) { finger = -1; firstUp = -1; second = unlockOnUp = false; } }
     void cancel() { finger = -1; brakes = 0; firstUp = -1; second = unlockOnUp = locked = false; }

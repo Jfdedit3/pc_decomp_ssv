@@ -17,6 +17,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <jni.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -121,6 +122,8 @@ static int automatic_lines(int h)
     int tier = (int)MEM32(QUALITY);
     int full = tier == 0 && fast() && !(split_race && split_missed && split_missed <= (int)d3d_gl_frame_rate()) && !(missed_tier == tier && missed_limit <= (int)d3d_gl_frame_rate() && held < retry_after);
     int lines = full ? FULL_LINES : SURE_LINES;
+    int fps = port_fps_effective();
+    if (fps > 60) lines = (int)(lines * sqrt(60.0 / fps));
     return h < lines ? h : lines;
 }
 
@@ -215,12 +218,14 @@ uint32_t ss_scene_front(int height)
 void ss_scene_graph(uint32_t kind)
 {
     extern void d3d_shader_retry_scene(void);
+    extern void port_fps_scene(unsigned);
     d3d_shader_retry_scene();
     if (graph == 1) {
         extern void d3d_palette_race_end(void);
         d3d_palette_race_end();
         race_over(scene_lines);
     }
+    port_fps_scene(kind);
     split_race = kind == 1 && MEM32(0xD621A4u) == 2; /* players on this screen */
     if (graph && kind) set_scene();
     graph = kind;

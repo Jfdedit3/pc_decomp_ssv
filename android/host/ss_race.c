@@ -11,11 +11,13 @@
 /* 16: two players on one screen, menus included; 32: left and right halves; 64: a second pad came; 128: it is player 1's */
 enum { RACE = 1, COUNTDOWN = 2, POWER1 = 4, POWER2 = 8, SPLIT_SHIFT = 4, RUN_SHIFT = 8 };
 extern int ss_split_state(void); /* ss_ui_touch.c */
+extern int ss_modes_onslaught_playing(void);
+extern void ss_modes_onslaught_debug(uint32_t world);
 extern void ss_brake_update(uint32_t world, int driving, int log); /* ss_brake.c */
-#define ICONS 4u
+#define ICONS 12u
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { uint32_t flags, count, driver; float icon[ICONS][5], bar[2][4], replay[4]; } state;
+static struct { uint32_t flags, count, driver, onslaught; float icon[ICONS][5], bar[2][4], replay[4]; } state;
 
 static uint32_t u32(uint32_t address)
 {
@@ -40,15 +42,36 @@ static unsigned icon_levels(uint32_t type)
     return type == 8 ? 3 : (1u << type) & ((1u << 0) | (1u << 6) | (1u << 9) | (1u << 11)) ? 1 : 2;
 }
 
+static uint32_t player_component(uint32_t world, uint32_t slot)
+{
+    uint32_t session = u32(world + 0x14), logic = u32(world + 0xE4), player = u32(session + 0xD0);
+    if (!session || !logic || slot >= 0x1D || player >= u32(logic + 0x18) || player >= 32) return 0;
+    uint32_t cars = u32(logic + 0x1C), car = cars ? u32(cars + player * 4) : 0;
+    return car ? u32(car + 0xA4 + slot * 4) : 0;
+}
+
+/* 004C3DD0 draws the helicopter prompt from the player's Nemesis output,
+ * independently of track power plays. The first live row determines its colour. */
+static unsigned counter_ready(uint32_t world)
+{
+    uint32_t comp = player_component(world, u32(0xD03970));
+    if (!comp || u32(comp) != 0xBA6BA8u) return 0;
+    uint32_t out = u32(comp + 0x2C);
+    if (!out || !void_vm_readable(out, 0x40e) || !MEM8(out + 0x40c) || MEM8(out + 0x40d)) return 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        uint32_t row = out + 12 + i * 32;
+        if (MEMF(row + 0x1C) > 0) return MEM32(row + 0x10) == 8 ? 2 : 1;
+    }
+    return 0;
+}
+
 /* cTriggeredPowerPlay (slot D03C70 of a car, vtable BA7974) lists on every tick what the player's car can set off:
  * output +1904h entries (at most 8) of 660 bytes from +450h, level at +290h of each. 004352B0 adds an entry only when
  * the power bar covers the level, the level is allowed, the track is driven the right way and a target is hit; a press
  * then takes one of these entries. The list is empty for a moment while the tick rebuilds it. */
 static unsigned levels_ready(uint32_t world)
 {
-    uint32_t session = u32(world + 0x14), logic = u32(world + 0xE4), player = u32(session + 0xD0), slot = u32(0xD03C70);
-    if (!session || !logic || slot >= 0x1D || player >= u32(logic + 0x18) || player >= 32) return 0;
-    uint32_t car = u32(u32(logic + 0x1C) + player * 4), component = car ? u32(car + 0xA4 + slot * 4) : 0;
+    uint32_t component = player_component(world, u32(0xD03C70));
     if (!component || u32(component) != 0xBA7974u) return 0;
     uint32_t list = u32(component + 0x2C), count = list ? u32(list + 6384) : 0;
     unsigned ready = 0;
@@ -67,7 +90,7 @@ static uint32_t icons(float out[ICONS][5])
 {
     uint32_t renderer = u32(0xD5A1C4), hud = renderer ? u32(renderer + 0x20 + 0x0C) : 0, list = hud ? u32(hud + 664) : 0, count = 0;
     if (!list || !void_vm_readable(hud + 4, 1) || !MEM8(hud + 4)) return 0;
-    for (uint32_t i = 0; i < 12 && count < ICONS; ++i) {
+    for (uint32_t i = 0; i < ICONS; ++i) {
         uint32_t icon = u32(list + 32 + 4 * i);
         if (!icon || !void_vm_readable(icon, 64) || !MEM8(icon + 28) || MEM32(icon + 40) < 9) continue;
         unsigned levels = icon_levels(MEM32(icon + 60));
@@ -90,16 +113,26 @@ static uint32_t icons(float out[ICONS][5])
 static const float bar_parts[2][2][4] = {   /* left, right, top, bottom in the movie, measured on screenshots */
     {{.26f, .61f, .0f, .58f}, {.61f, .77f, .0f, .50f}},
     {{.18f, .625f, .60f, .83f}, {.625f, .86f, .60f, .83f}}};
-static int bar(float out[2][4], float corner[4][2])
+static int bar(float out[2][4], float corner[4][2], int onslaught)
 {
     uint32_t renderer = u32(0xD5A1C4), hud = renderer ? u32(renderer + 0x20 + 0x0C) : 0, views = u32(0xD596A0);
-    uint32_t part = hud && MEM8(hud + 4) ? u32(hud + 300) : 0, movie = part ? u32(part + 8) : 0, place = part ? u32(part + 96) : 0;
-    if (!views || !movie || !place || u32(part) != 0xBD102Cu || !MEM8(part + 144) || !void_vm_readable(movie + 116, 1) || !MEM8(movie + 116) ||
-        !void_vm_readable(place + 68, 104) || !void_vm_readable(views, 104 + 756)) return 0;
+    if (!hud || !void_vm_readable(hud + 4, 1) || !MEM8(hud + 4) || !views || !void_vm_readable(views, 104 + 756)) return 0;
+    uint32_t part = u32(hud + (onslaught ? 0x128 : 0x12c)), movie = part ? u32(part + 8) : 0;
+    if (!movie || !void_vm_readable(movie + 116, 1) || !MEM8(movie + 116)) return 0;
+    /* Onslaught groups position, score and waves on the dials quad (5649B6).
+     * Include the charge arc immediately below them in the same tap target. */
+    uint32_t place = onslaught ? part + 0x13c : u32(part + 96);
+    if (!place || !void_vm_readable(place, 172)) return 0;
+    if (onslaught) {
+        if (u32(part) != 0xBD0740u || movie != u32(hud + 0x2b4) ||
+            !void_vm_readable(part + 0x200, 1) || MEM8(part + 0x200)) return 0;
+    } else if (u32(part) != 0xBD102Cu || !void_vm_readable(part + 144, 1) || !MEM8(part + 144)) return 0;
     uint32_t m = views + 104 + 408, port = views + 24 + 20;
-    const float (*parts)[4] = bar_parts[MEM32(place + 168) == 2];
+    static const float dials[2][4] = {{.25f,.5f,.40f,.74f},{.5f,.75f,.40f,.74f}};
+    const float (*parts)[4] = onslaught ? dials : bar_parts[MEM32(place + 168) == 2];
+    uint32_t quad = place + (onslaught ? 4 : 68);
     float at[4][3];
-    for (unsigned i = 0; i < 4; ++i) for (unsigned k = 0; k < 3; ++k) at[i][k] = MEMF(place + 68 + 16 * i + 4 * k);
+    for (unsigned i = 0; i < 4; ++i) for (unsigned k = 0; k < 3; ++k) at[i][k] = MEMF(quad + 16 * i + 4 * k);
     for (unsigned p = 0; p < 3; ++p) {   /* the two parts, then the whole movie for the log */
         float left = 1e9f, right = -1e9f, top = 1e9f, bottom = -1e9f;
         for (unsigned i = 0; i < 4; ++i) {
@@ -134,29 +167,41 @@ void ss_race_publish(int scene, uint32_t logic_state, int often)
     static uint32_t run, last_world, last_state, held[2], last_driver, frames;
     static unsigned last_ready;
     uint32_t world = u32(0xD5A1C8), flags = 0, count = 0, driver = 0;
-    int driving = 0;
+    int driving = 0, onslaught = 0;
     float list[ICONS][5], parts[2][4] = {{0}}, corner[4][2] = {{0}};
     if (scene) {
         int countdown = logic_state == 0xBAA0C4u;   /* cGameStateRaceGridCountDown */
-        if (world != last_world || (countdown && last_state != logic_state)) ++run;
+        if (world != last_world || (countdown && last_state != logic_state)) {
+            ++run;
+            held[0] = held[1] = 0;
+        }
         last_world = world; last_state = logic_state;
         flags = RACE | (countdown ? COUNTDOWN : 0);
         if (scene == 9) {
-            unsigned ready = levels_ready(world);
+            driver = other_driver(world);
+            driving = !driver && logic_state == 0xBAA08Cu;   /* cGameStateRace, not its countdown, finish or replay */
+            onslaught = driving && ss_modes_onslaught_playing();
+            count = icons(list);
+            unsigned ready = onslaught ? counter_ready(world) : levels_ready(world);
             for (unsigned l = 0; l < 2; ++l) {   /* three frames bridge the moment the list is being rebuilt */
-                if (ready & 1u << l) held[l] = 3; else if (held[l]) --held[l];
+                if (onslaught) held[l] = (ready >> l) & 1u;
+                else if (ready & 1u << l) held[l] = 3;
+                else if (held[l]) --held[l];
                 if (held[l]) flags |= POWER1 << l;
             }
-            count = icons(list);
             unsigned now = flags & (POWER1 | POWER2);
             if (now != last_ready) void_log("[race] power play ready: level 1 %s, level 2 %s, icons %u",
                 now & POWER1 ? "yes" : "no", now & POWER2 ? "yes" : "no", count);
             last_ready = now;
-            driver = other_driver(world);
             if (driver != last_driver) void_log("[race] the player's car is driven by %s", driver ? "the game" : "the player");
             last_driver = driver;
-            driving = !driver && logic_state == 0xBAA08Cu;   /* cGameStateRace, not its countdown, finish or replay */
-            if (!bar(parts, corner)) memset(parts, 0, sizeof parts);
+            if (!bar(parts, corner, onslaught)) memset(parts, 0, sizeof parts);
+            if (often && onslaught) ss_modes_onslaught_debug(world);
+            if (often && onslaught && frames % 30 == 0)
+                void_log("[race] Onslaught ready=%u icons=%u first=%u %.3f,%.3f bar=%.3f,%.3f %.3f,%.3f",
+                    ready, count, count ? (unsigned)list[0][0] : 0u,
+                    count ? list[0][1] : 0.f, count ? list[0][2] : 0.f,
+                    parts[0][0], parts[0][1], parts[1][0], parts[1][1]);
             if (often && ++frames % 120 == 0)
                 void_log("[race] bar movie %.3f,%.3f %.3f,%.3f %.3f,%.3f %.3f,%.3f blue %.3f,%.3f red %.3f,%.3f", corner[0][0], corner[0][1], corner[1][0],
                     corner[1][1], corner[2][0], corner[2][1], corner[3][0], corner[3][1], parts[0][0], parts[0][1], parts[1][0], parts[1][1]);
@@ -166,7 +211,7 @@ void ss_race_publish(int scene, uint32_t logic_state, int often)
     pthread_mutex_lock(&lock);
     state.flags = flags | run << RUN_SHIFT;
     replay_publish(world, scene == 9 && logic_state == 0xBAA08Cu, state.replay);
-    state.count = count; state.driver = driver;
+    state.count = count; state.driver = driver; state.onslaught = onslaught;
     memcpy(state.bar, parts, sizeof parts);
     if (count) memcpy(state.icon, list, count * sizeof list[0]);
     pthread_mutex_unlock(&lock);
@@ -174,13 +219,14 @@ void ss_race_publish(int scene, uint32_t logic_state, int often)
 
 /* Returns the flags with the number of the race above them; icons: [0] = count, then five numbers each: levels, centre
  * and half size as parts of the screen; after the last icon the blue and the red part of the power bar, centre and half
- * size (0 = not on the screen), driver, replay offer serial (0 = hidden) and its centre and half size. */
+ * size (0 = not on the screen), driver, replay offer serial (0 = hidden) and its centre and half size,
+ * followed by whether the player is driving in Onslaught. */
 JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeRaceState(JNIEnv *env, jclass type, jfloatArray out)
 {
     (void)type;
     extern int void_android_display_size(int *, int *);
     extern void void_input_screen_size(int *, int *);
-    jfloat values[1 + ICONS * 5 + 8 + 1 + 5] = {0}, *bars = values + 1 + ICONS * 5;
+    jfloat values[1 + ICONS * 5 + 8 + 1 + 5 + 1] = {0}, *bars = values + 1 + ICONS * 5;
     int w = 0, h = 0, sw = 0, sh = 0;
     pthread_mutex_lock(&lock);
     uint32_t flags = state.flags;
@@ -190,6 +236,7 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeRaceState(JN
     bars[8] = (jfloat)state.driver;
     bars[9] = (jfloat)replay_token;
     if (replay_token) memcpy(bars + 10, state.replay, sizeof state.replay);
+    bars[14] = (jfloat)state.onslaught;
     pthread_mutex_unlock(&lock);
     void_input_screen_size(&w, &h);
     if (w > 0 && h > 0 && void_android_display_size(&sw, &sh)) {   /* bars beside or above the picture, as in nativeUiTouch */

@@ -36,7 +36,8 @@ public class ReplayCheck {
     static final class GameActivity {
         static int token;
         static int nativeRaceState(float[] state){
-            state[30]=token;state[31]=.503125f;state[32]=111f/720;state[33]=170f/1280;state[34]=42f/720;
+            int i=ImmersiveTouch.OFFER;
+            state[i]=token;state[i+1]=.503125f;state[i+2]=111f/720;state[i+3]=170f/1280;state[i+4]=42f/720;
             return 1;
         }
     }
@@ -44,7 +45,7 @@ public class ReplayCheck {
     boolean editing, hardwareInput, inGame=true, zones;
     float density=1;
     final InstantReplay replay=new InstantReplay();
-    final float[] powerIcons=new float[InstantReplay.STATE];
+    final float[] powerIcons=new float[ImmersiveTouch.STATE];
     void refreshCruise(){}
     int getVisibility(){return VISIBLE;}
     boolean editorMotion(MotionEvent e){return false;}
@@ -116,7 +117,7 @@ def main():
         test = out / 'ReplayCheck.java'
         event.write_text(EVENT, encoding='utf-8')
         test.write_text(CHECK.replace('ROUTE', route), encoding='utf-8')
-        subprocess.run([jdk/'javac', '-proc:none', '-encoding', 'UTF-8', '-d', out, event, test, src/'InstantReplay.java'],
+        subprocess.run([jdk/'javac', '-proc:none', '-encoding', 'UTF-8', '-d', out, event, test, src/'InstantReplay.java', src/'ImmersiveTouch.java'],
                        check=True, timeout=40)
         subprocess.run([jdk/'java', '-cp', out, 'org.splitsecond.port.ReplayCheck'], check=True, timeout=20)
 

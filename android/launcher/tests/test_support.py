@@ -14,6 +14,8 @@ def example_spec(root):
     # These generic checks use the launcher-base fixture, not this port's UI schema.
     # In particular its generated FPS option has no per-port section assignment.
     spec.pop("sections", None)
+    # The generic test enables the counter after checking the default without a HUD.
+    spec["app"].pop("performanceHud", None)
     # Begin with an unconverted source, so do not inherit this port's load-time note.
     spec.get("textures", {}).pop("atLoad", None)
     # The base checks exercise probe and driver-download manifest paths. The game port is GLES-only,

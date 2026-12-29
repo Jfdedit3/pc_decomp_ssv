@@ -13,16 +13,43 @@ RINGS = (
 
 
 def check_fps_sites(folder):
-    required = {owner for owner, *_ in RINGS} | {0x4B2760}
+    required = {owner for owner, *_ in RINGS} | {0x4B2760, 0x7C7B40, 0xAB2630, 0x8D2420}
     found = set()
     for path in folder.glob('functions_*.c'):
-        text = path.read_text(encoding='utf-8')
+        text = path.read_bytes().decode('utf-8')
         owners = {a for a in required if f'void sub_{a:08X}(void)' in text}
         if owners:
             fps_hooks(text)
             found |= owners
     if found != required:
         raise ValueError('missing rewind/timing functions: ' + ', '.join(f'{a:08X}' for a in required - found))
+
+
+# Missing prototypes make C callers read a float from w0 instead of s0 on
+# arm64. Check the actual bytes sent to Clang, including cached CRLF sources.
+_PROTOTYPES = {
+    'ss_fps_counter_step': 'extern unsigned ss_fps_counter_step(unsigned);',
+    'ss_fps_rewind_scale': 'extern float ss_fps_rewind_scale(void);',
+    'ss_fps_rewind_limit': 'extern unsigned ss_fps_rewind_limit(unsigned);',
+    'ss_fps_retention': 'extern float ss_fps_retention(float);',
+}
+
+
+def _declare_fps_hooks(text):
+    for name, prototype in _PROTOTYPES.items():
+        if name + '(' not in text:
+            continue
+        declarations = re.findall(rf'^extern [^\r\n]*\b{name}\([^\r\n]*', text, re.M)
+        if declarations:
+            if declarations != [prototype] or text.index(prototype) > text.index(name + '('):
+                raise ValueError(f'{name}: misplaced or invalid prototype')
+            continue
+        headers = list(re.finditer(r'^#include "functions\.h"(\r?\n)', text, re.M))
+        if len(headers) != 1 or headers[0].end() > text.index(name + '('):
+            raise ValueError(f'{name}: expected one functions.h include before use')
+        header = headers[0]
+        text = text[:header.end()] + prototype + header[1] + text[header.end():]
+    return text
 
 
 def fps_hooks(text):
@@ -57,6 +84,35 @@ def fps_hooks(text):
             '    unsigned _ss_phys_increment = ss_fps_counter_step(0);\n'
             '    _flag_a = (uint32_t)(eax); _flag_b = _ss_phys_increment;', 1)
         text = text.replace(old, '    eax += _ss_phys_increment; /* 0x004B2F27: fractional physics frame counter */', 1)
-        text = text.replace('#include "functions.h"\n',
-                            '#include "functions.h"\nextern unsigned ss_fps_counter_step(unsigned);\n', 1)
+    if 'void sub_007C7B40(void)' in text and 'ss_fps_rewind_scale' not in text:
+        pattern = r'^.*?/\* 0x007C7B58:.*$'
+        lines = re.findall(pattern, text, re.M)
+        if len(lines) != 1 or '0xBA0D54' not in lines[0]:
+            raise ValueError('moving rewind: expected 007C7B58 tick conversion')
+        text = text.replace(lines[0], lines[0] +
+            '\n    if (ss_fps_rewind_scale() != 1.0f) _xmm[1].f32[0] *= ss_fps_rewind_scale();', 1)
+    if 'void sub_00AB2630(void)' in text and 'ss_fps_rewind_limit' not in text:
+        for site, old in ((0xAB284E, '0xB4u'), (0xAB2856, '0xB4u'), (0xAB285D, '0xAu')):
+            # Comparisons have a separate flag-operand line; replace only this instruction's operands.
+            if site == 0xAB2856:
+                pattern = rf'^.*ebp = 0xB4u; /\* 0x00{site:06X}:.*$'
+                lines = re.findall(pattern, text, re.M)
+                if len(lines) != 1: raise ValueError('rewind cap: missing move')
+                text = text.replace(lines[0], lines[0].replace(old, 'ss_fps_rewind_limit(180)'), 1)
+            else:
+                at = text.index(f'/* 0x00{site:06X}: cmp')
+                end = text.index('\n', at)
+                # _flag_b follows the disassembly comment.
+                stop = text.index('\n', end + 1)
+                line = text[end + 1:stop]
+                if old not in line: raise ValueError('rewind cap: missing comparison operand')
+                value = '180' if site == 0xAB284E else '10'
+                text = text[:end + 1] + line.replace(old, 'ss_fps_rewind_limit(' + value + ')') + text[stop:]
+    if 'void sub_008D2420(void)' in text and 'ss_fps_retention' not in text:
+        lines = re.findall(r'^.*?/\* 0x008D247C:.*$', text, re.M)
+        old = 'sse_f32(MEM32(0xBA1C68))'
+        if len(lines) != 1 or old not in lines[0]:
+            raise ValueError('boost retention: expected 008D247C fixed decay')
+        text = text.replace(lines[0], lines[0].replace(old, 'ss_fps_retention(' + old + ')'), 1)
+    text = _declare_fps_hooks(text)
     return text.encode('utf-8') if binary else text

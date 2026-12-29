@@ -306,9 +306,13 @@ final class Install {
             else values.setProperty(key(d, p) + ".mount", source);
             if (!previous.equals(folder.getAbsolutePath()) || !previousMount.equals(source))
                 for (Spec.Part part : d.parts) if (coupledBase(d, part) == p) {
-                    values.remove(key(d, part) + ".mount");
-                    if (present(part, folder)) values.setProperty(key(d, part), folder.getAbsolutePath());
-                    else values.remove(key(d, part));
+                    String addon = key(d, part);
+                    // The launcher may offer this ZIP before the player selects the base game.
+                    if (part.firstArchiveOffer != null && previous.isEmpty() && previousMount.isEmpty()
+                            && !values.getProperty(addon + ".mount", "").isEmpty()) continue;
+                    values.remove(addon + ".mount");
+                    if (present(part, folder)) values.setProperty(addon, folder.getAbsolutePath());
+                    else values.remove(addon);
                 }
         });
     }

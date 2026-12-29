@@ -9,8 +9,9 @@ package org.splitsecond.port;
 final class ImmersiveTouch {
     static final int LEVEL1 = 1, LEVEL2 = 2, PAUSE = 4, VIEW = 8;
     private static final int NONE = 0, BRAKE = 1, SIDE = 2, CORNER_PAUSE = 3, CORNER_VIEW = 4;
-    /** Where nativeRaceState puts things: count, four icons of five numbers, blue and red part of the bar, the driver. */
-    static final int ICON = 1, BAR = 21, DRIVER = 29, STATE = 30;
+    /** nativeRaceState: all HUD markers, both bar halves, driver, five replay fields and the active HUD. */
+    static final int ICONS = 12, ICON = 1, BAR = ICON + ICONS * 5, DRIVER = BAR + 8;
+    static final int OFFER = DRIVER + 1, ONSLAUGHT = OFFER + 5, STATE = ONSLAUGHT + 1;
     /** Longer than this the pause corner was a resting hand. */
     private static final int TAP_MS = 700;
     private static final int FINGERS = 10;
@@ -48,20 +49,30 @@ final class ImmersiveTouch {
     static int powerAt(float x, float y, float[] state, int ready, float width, float height, float density) {
         float nearest = 1.0001f, finger = 24 * density;
         int level = 0;
-        for (int i = 0; i < Math.min(4, (int) state[0]); ++i) {
+        for (int i = 0; i < Math.min(ICONS, (int) state[0]); ++i) {
             int at = ICON + i * 5, levels = (int) state[at] & ready;
             float far = distance(x, y, state[at + 1] * width, state[at + 2] * height,
                 Math.max(finger, state[at + 3] * width * 1.5f), Math.max(finger, state[at + 4] * height * 1.5f));
             if (levels == 0 || far >= nearest) continue;
             nearest = far; level = (levels & LEVEL2) != 0 ? LEVEL2 : LEVEL1;
         }
-        if (level != 0) return level;
+        return level != 0 ? level : barAt(x, y, state, ready, width, height, density);
+    }
+
+    static int barAt(float x, float y, float[] state, int ready, float width, float height, float density) {
+        float nearest = 1.0001f, finger = 24 * density;
+        int level = 0;
+        // The entire dial is one counterattack target. Keep the two charge
+        // levels selectable when both are available, even in bumper view.
+        boolean counter = state[ONSLAUGHT] != 0 && ready != 0;
         for (int i = 0; i < 2; ++i) {
             int at = BAR + i * 4;
-            if ((ready & 1 << i) == 0 || state[at + 2] <= 0) continue;
+            int cost = 1 << i;
+            if (state[at + 2] <= 0 || (!counter && (ready & cost) == 0)) continue;
+            float halfY = state[at + 3] * height;
             float far = distance(x, y, state[at] * width, state[at + 1] * height,
-                Math.max(finger, state[at + 2] * width + 6 * density), Math.max(finger, state[at + 3] * height + 6 * density));
-            if (far < nearest) { nearest = far; level = 1 << i; }
+                Math.max(finger, state[at + 2] * width + 6 * density), Math.max(finger, halfY + 6 * density));
+            if (far < nearest) { nearest = far; level = (ready & cost) != 0 ? cost : ready; }
         }
         return level;
     }

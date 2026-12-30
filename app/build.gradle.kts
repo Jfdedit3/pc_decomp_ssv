@@ -76,6 +76,7 @@ android {
         versionCode = 30
         versionName = "1.4.3-prerelease"
 
+        buildConfigField("boolean", "UPDATE_CHECK", "false")
         buildConfigField("boolean", "GOLD", "false")
         fun secret(name: String) =
             project.findProperty(name) as String? ?: System.getenv(name) ?: ""

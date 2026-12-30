@@ -28,6 +28,7 @@ object UpdateChecker {
         .build()
 
     suspend fun checkForUpdate(context: Context): UpdateInfo? = withContext(Dispatchers.IO) {
+        if (!BuildConfig.UPDATE_CHECK) return@withContext null
         try {
             // An XR build says so, and the server answers with the XR APK of the release.
             val xr = if (BuildConfig.XR_BUILD) "&xr=true" else ""

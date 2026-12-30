@@ -1,0 +1,98 @@
+name: z-native APK
+
+on:
+  push:
+    branches: [ "gamenative" ]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: z-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Check out submodules
+        run: git submodule update --init --recursive iq80-leveldb/upstream snappy-java/upstream
+
+      - name: Add swap
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile.ci
+          sudo chmod 600 /mnt/swapfile.ci
+          sudo mkswap /mnt/swapfile.ci
+          sudo swapon /mnt/swapfile.ci
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore signing key
+        id: signing
+        uses: actions/cache@v4
+        with:
+          path: ~/z-native-signing
+          key: z-native-signing-v1
+
+      - name: Prepare signing key
+        env:
+          Z_NATIVE_KEYSTORE: ${{ secrets.Z_NATIVE_KEYSTORE }}
+        run: |
+          mkdir -p ~/z-native-signing ~/.android
+          if [ -n "$Z_NATIVE_KEYSTORE" ]; then
+            printf '%s' "$Z_NATIVE_KEYSTORE" | base64 --decode > ~/.android/debug.keystore
+            keytool -list -keystore ~/.android/debug.keystore -storepass android > /dev/null
+            exit 0
+          fi
+          if [ ! -f ~/z-native-signing/debug.keystore ]; then
+            keytool -genkeypair -keystore ~/z-native-signing/debug.keystore -storetype PKCS12 \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          cp ~/z-native-signing/debug.keystore ~/.android/debug.keystore
+
+      - name: Configure build properties
+        run: |
+          cat <<EOF > local.properties
+          sdk.dir=$ANDROID_HOME
+          POSTHOG_API_KEY=dummy
+          POSTHOG_HOST=https://us.i.posthog.com
+          EOF
+
+      - name: Build APK
+        run: ./gradlew :app:assembleLegacyRelease --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/legacy/release/*.apk out/z-native.apk
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: z-native-apk
+          path: out/z-native.apk
+          compression-level: 0
+          retention-days: 30

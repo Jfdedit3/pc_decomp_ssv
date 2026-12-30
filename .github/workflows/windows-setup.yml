@@ -1,0 +1,61 @@
+name: z-native Windows
+
+on:
+  push:
+    branches: [ "windows" ]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish app
+        shell: pwsh
+        run: |
+          dotnet publish src/ZNative.csproj -c Release -o publish
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          & $iscc installer\z-native.iss
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::ISCC failed $LASTEXITCODE"; exit 1 }
+
+      - name: Install, start and uninstall
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\z-native"
+          $setup = Start-Process out\z-native-setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { Write-Output "::error::Setup exit $($setup.ExitCode)"; exit 1 }
+          $app = Start-Process "$dir\z-native.exe" -ArgumentList "--selftest" -PassThru
+          $null = $app.Handle
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); Write-Output "::error::Self test timed out"; exit 1 }
+          if ($app.ExitCode -ne 0) { Write-Output "::error::Self test exit $($app.ExitCode)"; exit 1 }
+          $real = Start-Process "$dir\z-native.exe" -PassThru
+          Start-Sleep 12
+          if ($real.HasExited) { Write-Output "::error::App closed with $($real.ExitCode)"; exit 1 }
+          $real.Kill(); $real.WaitForExit()
+          Start-Sleep 2
+          $remove = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { Write-Output "::error::Uninstall exit $($remove.ExitCode)"; exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: z-native-setup
+          path: out/z-native-setup.exe
+          if-no-files-found: error
+          retention-days: 30

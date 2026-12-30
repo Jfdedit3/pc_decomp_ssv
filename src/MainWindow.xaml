@@ -1,0 +1,73 @@
+<Window x:Class="ZNative.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="z-native" Width="1080" Height="700" MinWidth="720" MinHeight="460"
+        WindowStartupLocation="CenterScreen" Icon="app.ico"
+        Background="{StaticResource Ground}" Foreground="{StaticResource Ink}"
+        FontFamily="Segoe UI" FontSize="14">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="ShowWhenTrue" />
+    </Window.Resources>
+    <Grid Margin="24,20,24,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="RefreshButton" Content="Actualiser" Click="OnRefresh" Margin="0,0,8,0" />
+                <Button Content="Ajouter un jeu" Click="OnAdd" />
+            </StackPanel>
+            <TextBlock Text="z-native" FontSize="28" FontWeight="Bold" VerticalAlignment="Center" />
+        </DockPanel>
+        <DockPanel Grid.Row="1" Margin="0,16,0,16">
+            <ComboBox x:Name="SourceFilter" DockPanel.Dock="Right" Width="150" Margin="8,0,0,0" Padding="10,8"
+                      AutomationProperties.Name="Filtrer par boutique" SelectionChanged="OnFilterChanged" />
+            <TextBlock DockPanel.Dock="Left" Text="Rechercher" Foreground="{StaticResource Muted}"
+                       VerticalAlignment="Center" Margin="0,0,10,0" />
+            <TextBox x:Name="Search" Padding="10,8" Background="{StaticResource Panel}"
+                     Foreground="{StaticResource Ink}" CaretBrush="{StaticResource Ink}"
+                     BorderBrush="{StaticResource Line}" AutomationProperties.Name="Rechercher un jeu"
+                     TextChanged="OnSearchChanged" />
+        </DockPanel>
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <ItemsControl x:Name="GameList">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Width="236" Margin="0,0,16,16" Background="{StaticResource Panel}" CornerRadius="8">
+                            <StackPanel>
+                                <Grid Height="110" Background="{StaticResource Line}">
+                                    <TextBlock Text="{Binding Initial}" FontSize="44" FontWeight="Bold"
+                                               Foreground="{StaticResource Muted}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <Image Source="{Binding Cover, TargetNullValue={x:Null}}" Stretch="UniformToFill" />
+                                </Grid>
+                                <StackPanel Margin="12">
+                                    <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" FontSize="15"
+                                               FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Source}" Foreground="{StaticResource Muted}"
+                                               FontSize="12" Margin="0,2,0,10" />
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="Retirer" Margin="8,0,0,0"
+                                                Click="OnRemove"
+                                                Visibility="{Binding IsCustom, Converter={StaticResource ShowWhenTrue}}" />
+                                        <Button Content="Jouer" Style="{StaticResource PlayButton}" Click="OnPlay" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+        <TextBlock x:Name="EmptyMessage" Grid.Row="2" Visibility="Collapsed" TextWrapping="Wrap" MaxWidth="420"
+                   TextAlignment="Center" FontSize="16" Foreground="{StaticResource Muted}"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+    </Grid>
+</Window>

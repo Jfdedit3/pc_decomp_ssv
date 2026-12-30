@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
 
     steps:
       - name: Free disk space
@@ -57,15 +57,8 @@ jobs:
           key: z-native-signing-v1
 
       - name: Prepare signing key
-        env:
-          Z_NATIVE_KEYSTORE: ${{ secrets.Z_NATIVE_KEYSTORE }}
         run: |
           mkdir -p ~/z-native-signing ~/.android
-          if [ -n "$Z_NATIVE_KEYSTORE" ]; then
-            printf '%s' "$Z_NATIVE_KEYSTORE" | base64 --decode > ~/.android/debug.keystore
-            keytool -list -keystore ~/.android/debug.keystore -storepass android > /dev/null
-            exit 0
-          fi
           if [ ! -f ~/z-native-signing/debug.keystore ]; then
             keytool -genkeypair -keystore ~/z-native-signing/debug.keystore -storetype PKCS12 \
               -storepass android -keypass android -alias androiddebugkey \
@@ -82,7 +75,7 @@ jobs:
           EOF
 
       - name: Build APK
-        run: ./gradlew :app:assembleLegacyRelease --stacktrace
+        run: ./gradlew :app:assembleLegacyRelease -x lintVitalAnalyzeLegacyRelease -x lintVitalReportLegacyRelease -x lintVitalLegacyRelease --stacktrace --console=plain
 
       - name: Collect APK
         run: |

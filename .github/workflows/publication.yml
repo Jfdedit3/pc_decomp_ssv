@@ -27,5 +27,5 @@ jobs:
           echo "$B" | grep -q "^application-label:'z-native'"
       - name: Create releases
         run: |
-          gh release create android-v1.4.3 apk/z-native.apk --verify-tag --prerelease --title "z-native pour Android 1.4.3" --notes-file android.md
-          gh release create windows-v1.1.0 win/z-native-setup.exe --verify-tag --latest --title "z-native pour Windows 1.1.0" --notes-file windows.md
+          gh release create android-v1.4.3 apk/z-native.apk --target 4c80d466bb1d89aa22643a559d6144c96da11492 --prerelease --title "z-native pour Android 1.4.3" --notes-file android.md
+          gh release create windows-v1.1.0 win/z-native-setup.exe --target 9a45e6a57ee8d7d6fd81c9c17ff8380f59150423 --latest --title "z-native pour Windows 1.1.0" --notes-file windows.md

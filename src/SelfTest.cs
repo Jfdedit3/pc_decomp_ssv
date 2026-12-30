@@ -7,7 +7,8 @@ public static class SelfTest
     public static List<Game> SampleGames() =>
     [
         new() { Id = "steam:1", Name = "Jeu Steam", Source = Sources.Steam, Target = "steam://rungameid/1" },
-        new() { Id = "custom:1", Name = "Jeu ajouté", Source = Sources.Custom, Target = @"C:\jeu.exe" }
+        new() { Id = "custom:1", Name = "Jeu ajouté", Source = Sources.Custom, Target = @"C:\jeu.exe" },
+        new() { Id = "epic:1", Name = "Jeu Epic à installer", Source = Sources.Epic, Target = "x", Installed = false }
     ];
 
     public static bool Run()
@@ -35,11 +36,6 @@ public static class SelfTest
                 "{\"AppName\":\"dlc\",\"DisplayName\":\"DLC\",\"MainGameAppName\":\"abc\",\"LaunchExecutable\":\"\"}");
             File.WriteAllText(Path.Combine(epic, "c.item"), "{");
 
-            var users = Path.Combine(root, "loginusers.vdf");
-            File.WriteAllText(users,
-                "\"users\"\n{\n\"76561190000000001\"\n{\n\"PersonaName\"\t\"Ancien\"\n\"MostRecent\"\t\"0\"\n}\n" +
-                "\"76561190000000002\"\n{\n\"PersonaName\"\t\"Actuel\"\n\"MostRecent\"\t\"1\"\n}\n}");
-
             var steamGames = GameScanner.ScanSteam(steam);
             var epicGames = GameScanner.ScanEpic(epic);
             var library = new CustomLibrary(Path.Combine(root, "data", "library.json"));
@@ -52,13 +48,31 @@ public static class SelfTest
                 && epicGames is [{ Name: "Epic" }]
                 && added is [{ Name: "A2" }]
                 && library.Load().Count == 0
-                && StoreAccounts.ReadSteamUser(users) == "Actuel"
-                && StoreAccounts.ReadSteamUser(users + ".absent") is null
-                && StoreAccounts.Read().Count == 3;
+                && EpicClient.Check()
+                && GogClient.Check()
+                && CheckSecrets(Path.Combine(root, "accounts", "a.bin"))
+                && CheckMerge();
         }
         finally
         {
             Directory.Delete(root, true);
         }
+    }
+
+    private static bool CheckSecrets(string file)
+    {
+        var store = new SecretStore(file);
+        store.Save(new SavedAccount("Nom", "jeton-secret"));
+        var hidden = !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains("jeton-secret");
+        var loaded = store.Load();
+        store.Clear();
+        return hidden && loaded is { Name: "Nom", RefreshToken: "jeton-secret" } && store.Load() is null;
+    }
+
+    private static bool CheckMerge()
+    {
+        var owned = SampleGames().Select(game => game with { Installed = false, Cover = "https://i.test/c.jpg" });
+        var merged = MainWindow.Merge([SampleGames()[0]], owned);
+        return merged.Count == SampleGames().Count && merged[0] is { Installed: true, Id: "steam:1", Cover: not null };
     }
 }

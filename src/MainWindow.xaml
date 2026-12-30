@@ -23,6 +23,9 @@
             <TextBlock Text="z-native" FontSize="28" FontWeight="Bold" VerticalAlignment="Center" />
         </DockPanel>
         <DockPanel Grid.Row="1" Margin="0,16,0,16">
+            <CheckBox x:Name="InstalledOnly" DockPanel.Dock="Right" Content="Installés seulement" Margin="14,0,0,0"
+                      Foreground="{StaticResource Ink}" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                      Checked="OnInstalledOnly" Unchecked="OnInstalledOnly" />
             <ComboBox x:Name="SourceFilter" DockPanel.Dock="Right" Width="150" Margin="8,0,0,0" Padding="10,8"
                       AutomationProperties.Name="Filtrer par boutique" SelectionChanged="OnFilterChanged" />
             <TextBlock DockPanel.Dock="Left" Text="Rechercher" Foreground="{StaticResource Muted}"
@@ -83,7 +86,7 @@
                                         <Button DockPanel.Dock="Right" Content="Retirer" Margin="8,0,0,0"
                                                 Click="OnRemove"
                                                 Visibility="{Binding IsCustom, Converter={StaticResource ShowWhenTrue}}" />
-                                        <Button Content="Jouer" Style="{StaticResource PlayButton}" Click="OnPlay" />
+                                        <Button Content="{Binding Action}" Style="{StaticResource PlayButton}" Click="OnPlay" />
                                     </DockPanel>
                                 </StackPanel>
                             </StackPanel>

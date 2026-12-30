@@ -10,6 +10,10 @@ public sealed record Game
     public required string Target { get; init; }
     public string WorkingDirectory { get; init; } = "";
     public string? Cover { get; init; }
+    public bool Installed { get; init; } = true;
+
+    [JsonIgnore]
+    public string Action => Installed ? "Jouer" : "Installer";
 
     [JsonIgnore]
     public string Initial => Name.Length > 0 ? Name[..1].ToUpperInvariant() : "?";

@@ -1,0 +1,55 @@
+<Window x:Class="ZNative.SteamLoginWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Connexion à Steam" Width="720" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" Icon="app.ico" ShowInTaskbar="False"
+        Background="{StaticResource Ground}" Foreground="{StaticResource Ink}"
+        FontFamily="Segoe UI" FontSize="14">
+    <Grid Margin="28">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="260" />
+            <ColumnDefinition Width="36" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <StackPanel>
+            <TextBlock Text="Avec ton téléphone" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
+            <Border Background="White" CornerRadius="8" Width="240" Height="240" HorizontalAlignment="Left">
+                <Grid>
+                    <TextBlock x:Name="QrStatus" Text="Chargement du QR code…" Foreground="#39424F"
+                               TextWrapping="Wrap" TextAlignment="Center" Margin="16"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Image x:Name="QrImage" Margin="6" RenderOptions.BitmapScalingMode="NearestNeighbor"
+                           AutomationProperties.Name="QR code de connexion Steam" />
+                </Grid>
+            </Border>
+            <TextBlock Text="Scanne ce code dans l'appli Steam, onglet Steam Guard." TextWrapping="Wrap"
+                       Foreground="{StaticResource Muted}" Margin="0,12,0,0" />
+        </StackPanel>
+        <StackPanel Grid.Column="2">
+            <StackPanel x:Name="PasswordPanel">
+                <TextBlock Text="Avec ton mot de passe" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
+                <TextBlock Text="Nom de compte Steam" Margin="0,0,0,4" />
+                <TextBox x:Name="UserBox" Padding="10,8" Background="{StaticResource Panel}"
+                         Foreground="{StaticResource Ink}" CaretBrush="{StaticResource Ink}"
+                         BorderBrush="{StaticResource Line}" AutomationProperties.Name="Nom de compte Steam" />
+                <TextBlock Text="Mot de passe" Margin="0,12,0,4" />
+                <PasswordBox x:Name="PasswordBox" Padding="10,8" Background="{StaticResource Panel}"
+                             Foreground="{StaticResource Ink}" CaretBrush="{StaticResource Ink}"
+                             BorderBrush="{StaticResource Line}" AutomationProperties.Name="Mot de passe" />
+                <Button x:Name="LoginButton" Content="Se connecter" Style="{StaticResource PlayButton}"
+                        IsDefault="True" Margin="0,18,0,0" Click="OnLogin" />
+            </StackPanel>
+            <StackPanel x:Name="CodePanel" Visibility="Collapsed">
+                <TextBlock Text="Code Steam Guard" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
+                <TextBlock x:Name="CodeHint" TextWrapping="Wrap" Margin="0,0,0,8" />
+                <TextBox x:Name="CodeBox" Padding="10,8" FontSize="18" CharacterCasing="Upper" MaxLength="8"
+                         Background="{StaticResource Panel}" Foreground="{StaticResource Ink}"
+                         CaretBrush="{StaticResource Ink}" BorderBrush="{StaticResource Line}"
+                         AutomationProperties.Name="Code Steam Guard" />
+                <Button x:Name="CodeButton" Content="Valider" Style="{StaticResource PlayButton}"
+                        Margin="0,18,0,0" Click="OnCode" />
+            </StackPanel>
+            <TextBlock x:Name="Message" TextWrapping="Wrap" Foreground="{StaticResource Accent}" Margin="0,14,0,0" />
+        </StackPanel>
+    </Grid>
+</Window>

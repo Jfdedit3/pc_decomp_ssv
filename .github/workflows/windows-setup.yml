@@ -41,10 +41,18 @@ jobs:
           $dir = "$env:RUNNER_TEMP\z-native"
           $setup = Start-Process out\z-native-setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { Write-Output "::error::Setup exit $($setup.ExitCode)"; exit 1 }
+          $env:ZNATIVE_SHOTS = "$env:RUNNER_TEMP\shots"
+          $null = New-Item -ItemType Directory -Force $env:ZNATIVE_SHOTS
           $app = Start-Process "$dir\z-native.exe" -ArgumentList "--selftest" -PassThru
           $null = $app.Handle
-          if (-not $app.WaitForExit(90000)) { $app.Kill(); Write-Output "::error::Self test timed out"; exit 1 }
+          if (-not $app.WaitForExit(240000)) { $app.Kill(); Write-Output "::error::Self test timed out"; exit 1 }
           if ($app.ExitCode -ne 0) { Write-Output "::error::Self test exit $($app.ExitCode)"; exit 1 }
+          Get-Content "$env:ZNATIVE_SHOTS\online.txt" | ForEach-Object { Write-Output "ONLINE $_" }
+          foreach ($shot in "main","steam") {
+            $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:ZNATIVE_SHOTS\$shot.jpg"))
+            for ($i = 0; $i -lt $data.Length; $i += 4000) { Write-Output "SHOT $shot $($data.Substring($i, [Math]::Min(4000, $data.Length - $i)))" }
+          }
+          Remove-Item Env:ZNATIVE_SHOTS
           $real = Start-Process "$dir\z-native.exe" -PassThru
           Start-Sleep 12
           if ($real.HasExited) { Write-Output "::error::App closed with $($real.ExitCode)"; exit 1 }

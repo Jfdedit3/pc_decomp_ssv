@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
@@ -10,17 +11,20 @@ namespace ZNative;
 public partial class MainWindow : Window
 {
     private readonly CustomLibrary library = new(CustomLibrary.DefaultFile);
+    private readonly StoreClient[] stores;
+    private List<Game> installed = [];
     private List<Game> games = [];
     private bool refreshOnReturn;
 
     public int VisibleGameCount => GameList.Items.Count;
 
-    public MainWindow() : this(null)
+    public MainWindow() : this(null, StoreClient.DefaultFolder)
     {
     }
 
-    public MainWindow(List<Game>? fixedGames)
+    public MainWindow(List<Game>? fixedGames, string accountFolder)
     {
+        stores = [new SteamStoreClient(accountFolder), new EpicClient(accountFolder), new GogClient(accountFolder)];
         InitializeComponent();
         SourceFilter.ItemsSource = Sources.Filters;
         SourceFilter.SelectedIndex = 0;
@@ -31,11 +35,11 @@ public partial class MainWindow : Window
             {
                 if (!refreshOnReturn) return;
                 refreshOnReturn = false;
-                await RefreshAsync();
+                await ScanAsync();
             };
             return;
         }
-        AccountList.ItemsSource = StoreAccounts.Read();
+        ShowAccounts();
         games = fixedGames;
         ApplyFilter();
     }
@@ -45,10 +49,8 @@ public partial class MainWindow : Window
         RefreshButton.IsEnabled = false;
         try
         {
-            AccountList.ItemsSource = await Task.Run(StoreAccounts.Read);
-            games = await Task.Run(() => GameScanner.ScanAll().Concat(library.Load())
-                .OrderBy(game => game.Name, StringComparer.CurrentCultureIgnoreCase).ToList());
-            ApplyFilter();
+            await ScanAsync();
+            await Task.WhenAll(stores.Select(RefreshStoreAsync));
         }
         finally
         {
@@ -56,18 +58,55 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task ScanAsync()
+    {
+        installed = await Task.Run(() => GameScanner.ScanAll().Concat(library.Load()).ToList());
+        ShowLibrary();
+    }
+
+    private async Task RefreshStoreAsync(StoreClient store)
+    {
+        await store.RefreshAsync();
+        ShowLibrary();
+    }
+
+    private void ShowLibrary()
+    {
+        games = Merge(installed, stores.SelectMany(store => store.Games));
+        ShowAccounts();
+        ApplyFilter();
+    }
+
+    public static List<Game> Merge(List<Game> installed, IEnumerable<Game> owned)
+    {
+        var known = owned.DistinctBy(game => game.Id).ToDictionary(game => game.Id);
+        var local = installed.Select(game => game.Cover is null && known.TryGetValue(game.Id, out var match)
+            ? game with { Cover = match.Cover }
+            : game).ToList();
+        var ids = local.Select(game => game.Id).ToHashSet();
+        return [.. local.Concat(known.Values.Where(game => !ids.Contains(game.Id)))
+            .OrderByDescending(game => game.Installed)
+            .ThenBy(game => game.Name, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    private void ShowAccounts() => AccountList.ItemsSource = stores.Select(store => new StoreAccount(
+        store.Name,
+        store.Problem ?? (store.Account is { } account ? "Connecté : " + account.Name : "Non connecté"),
+        store.Account is null ? "Se connecter" : "Déconnexion")).ToList();
+
     private void ApplyFilter()
     {
         var source = SourceFilter.SelectedItem as string ?? Sources.All;
         var text = Search.Text.Trim();
         var visible = games
             .Where(game => source == Sources.All || game.Source == source)
+            .Where(game => game.Installed || InstalledOnly.IsChecked != true)
             .Where(game => game.Name.Contains(text, StringComparison.CurrentCultureIgnoreCase))
             .ToList();
         GameList.ItemsSource = visible;
         EmptyMessage.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyMessage.Text = games.Count == 0
-            ? "Aucun jeu trouvé. Installe un jeu avec Steam, Epic ou GOG, ou choisis un fichier .exe avec « Ajouter un jeu »."
+            ? "Aucun jeu pour l'instant. Connecte-toi à Steam, Epic ou GOG, ou choisis un fichier .exe avec « Ajouter un jeu »."
             : "Aucun jeu ne correspond à ta recherche.";
     }
 
@@ -76,6 +115,8 @@ public partial class MainWindow : Window
     private void OnSearchChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
     private void OnFilterChanged(object sender, SelectionChangedEventArgs e) => ApplyFilter();
+
+    private void OnInstalledOnly(object sender, RoutedEventArgs e) => ApplyFilter();
 
     private async void OnAdd(object sender, RoutedEventArgs e)
     {
@@ -86,27 +127,57 @@ public partial class MainWindow : Window
             ? Path.GetFileNameWithoutExtension(dialog.FileName)
             : info.ProductName.Trim();
         library.Add(dialog.FileName, name);
-        await RefreshAsync();
+        await ScanAsync();
     }
 
     private async void OnRemove(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not Game game) return;
         library.Remove(game.Id);
-        await RefreshAsync();
+        await ScanAsync();
     }
 
     private void OnPlay(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.DataContext is Game game)
-            Open(game.Name, game.Target, game.WorkingDirectory);
+        if ((sender as FrameworkElement)?.DataContext is not Game game) return;
+        if (!game.Installed && !Launchers.IsInstalled(game.Source))
+        {
+            var answer = MessageBox.Show(this,
+                $"Pour installer {game.Name}, il faut l'application {game.Source} sur ce PC. Ouvrir sa page de téléchargement ?",
+                "z-native", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer == MessageBoxResult.Yes) Open(game.Source, Launchers.DownloadPage(game.Source), "");
+            return;
+        }
+        refreshOnReturn |= !game.Installed;
+        Open(game.Name, game.Target, game.WorkingDirectory);
     }
 
-    private void OnAccount(object sender, RoutedEventArgs e)
+    private async void OnAccount(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not StoreAccount account) return;
-        refreshOnReturn = true;
-        Open(account.Name, account.Target, "");
+        var store = stores.First(item => item.Name == account.Name);
+        if (store.Account is not null)
+        {
+            var answer = MessageBox.Show(this, $"Déconnecter ton compte {store.Name} de z-native ?", "z-native",
+                MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes) return;
+            store.Logout();
+            ShowLibrary();
+            return;
+        }
+        try
+        {
+            if (!await store.LoginAsync(this)) return;
+        }
+        catch (Exception error) when (error is HttpRequestException or SessionExpiredException or TaskCanceledException
+                                          or IOException or System.Text.Json.JsonException)
+        {
+            MessageBox.Show(this, $"La connexion à {store.Name} a échoué. Recommence dans un instant.", "z-native",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        ShowLibrary();
+        await RefreshStoreAsync(store);
     }
 
     private void Open(string name, string target, string workingDirectory)

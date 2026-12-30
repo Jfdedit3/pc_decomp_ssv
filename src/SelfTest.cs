@@ -35,6 +35,11 @@ public static class SelfTest
                 "{\"AppName\":\"dlc\",\"DisplayName\":\"DLC\",\"MainGameAppName\":\"abc\",\"LaunchExecutable\":\"\"}");
             File.WriteAllText(Path.Combine(epic, "c.item"), "{");
 
+            var users = Path.Combine(root, "loginusers.vdf");
+            File.WriteAllText(users,
+                "\"users\"\n{\n\"76561190000000001\"\n{\n\"PersonaName\"\t\"Ancien\"\n\"MostRecent\"\t\"0\"\n}\n" +
+                "\"76561190000000002\"\n{\n\"PersonaName\"\t\"Actuel\"\n\"MostRecent\"\t\"1\"\n}\n}");
+
             var steamGames = GameScanner.ScanSteam(steam);
             var epicGames = GameScanner.ScanEpic(epic);
             var library = new CustomLibrary(Path.Combine(root, "data", "library.json"));
@@ -46,7 +51,10 @@ public static class SelfTest
             return steamGames.Select(game => game.Name).Order().SequenceEqual(new[] { "Deux", "Un \"test\"" }.Order())
                 && epicGames is [{ Name: "Epic" }]
                 && added is [{ Name: "A2" }]
-                && library.Load().Count == 0;
+                && library.Load().Count == 0
+                && StoreAccounts.ReadSteamUser(users) == "Actuel"
+                && StoreAccounts.ReadSteamUser(users + ".absent") is null
+                && StoreAccounts.Read().Count == 3;
         }
         finally
         {

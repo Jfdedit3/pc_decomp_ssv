@@ -11,6 +11,7 @@ public partial class MainWindow : Window
 {
     private readonly CustomLibrary library = new(CustomLibrary.DefaultFile);
     private List<Game> games = [];
+    private bool refreshOnReturn;
 
     public int VisibleGameCount => GameList.Items.Count;
 
@@ -26,8 +27,15 @@ public partial class MainWindow : Window
         if (fixedGames is null)
         {
             Loaded += async (_, _) => await RefreshAsync();
+            Activated += async (_, _) =>
+            {
+                if (!refreshOnReturn) return;
+                refreshOnReturn = false;
+                await RefreshAsync();
+            };
             return;
         }
+        AccountList.ItemsSource = StoreAccounts.Read();
         games = fixedGames;
         ApplyFilter();
     }
@@ -37,6 +45,7 @@ public partial class MainWindow : Window
         RefreshButton.IsEnabled = false;
         try
         {
+            AccountList.ItemsSource = await Task.Run(StoreAccounts.Read);
             games = await Task.Run(() => GameScanner.ScanAll().Concat(library.Load())
                 .OrderBy(game => game.Name, StringComparer.CurrentCultureIgnoreCase).ToList());
             ApplyFilter();
@@ -89,13 +98,25 @@ public partial class MainWindow : Window
 
     private void OnPlay(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.DataContext is not Game game) return;
+        if ((sender as FrameworkElement)?.DataContext is Game game)
+            Open(game.Name, game.Target, game.WorkingDirectory);
+    }
+
+    private void OnAccount(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not StoreAccount account) return;
+        refreshOnReturn = true;
+        Open(account.Name, account.Target, "");
+    }
+
+    private void Open(string name, string target, string workingDirectory)
+    {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo(game.Target)
+            using var process = Process.Start(new ProcessStartInfo(target)
             {
                 UseShellExecute = true,
-                WorkingDirectory = game.WorkingDirectory
+                WorkingDirectory = workingDirectory
             });
         }
         catch (Win32Exception error) when (error.NativeErrorCode == 1223)
@@ -103,7 +124,7 @@ public partial class MainWindow : Window
         }
         catch (Win32Exception error)
         {
-            MessageBox.Show(this, $"Impossible de lancer {game.Name}.\n\n{error.Message}", "z-native",
+            MessageBox.Show(this, $"Impossible de lancer {name}.\n\n{error.Message}", "z-native",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }

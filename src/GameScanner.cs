@@ -31,7 +31,7 @@ public static class GameScanner
         }
     }
 
-    private static string? FindSteamPath()
+    public static string? FindSteamPath()
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
         return key?.GetValue("SteamPath") as string;
@@ -74,7 +74,7 @@ public static class GameScanner
         return [.. games.Values];
     }
 
-    private static IEnumerable<string> ReadValues(string text, string key) =>
+    public static IEnumerable<string> ReadValues(string text, string key) =>
         Regex.Matches(text, "\"" + Regex.Escape(key) + "\"\\s+\"((?:\\\\.|[^\"\\\\])*)\"", RegexOptions.IgnoreCase)
             .Select(match => Regex.Replace(match.Groups[1].Value, @"\\(.)", "$1"));
 

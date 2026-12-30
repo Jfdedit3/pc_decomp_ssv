@@ -1,0 +1,31 @@
+name: Publication
+on:
+  push:
+    branches: [ "publication" ]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download builds
+        run: |
+          gh run download 52771602938 -n z-native-apk -D apk
+          gh run download 52781212075 -n z-native-setup -D win
+      - name: Check APK
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/apksigner verify --min-sdk-version 26 apk/z-native.apk
+          B=$($BT/aapt dump badging apk/z-native.apk)
+          echo "::notice::$(echo "$B" | grep -E '^package:|^application-label:|^sdkVersion|^targetSdk|^native-code' | tr '\n' ' ')"
+          echo "$B" | grep -q "^application-label:'z-native'"
+      - name: Create releases
+        run: |
+          gh release create android-v1.4.3 apk/z-native.apk --verify-tag --prerelease --title "z-native pour Android 1.4.3" --notes-file android.md
+          gh release create windows-v1.1.0 win/z-native-setup.exe --verify-tag --latest --title "z-native pour Windows 1.1.0" --notes-file windows.md

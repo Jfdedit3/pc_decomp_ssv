@@ -48,6 +48,7 @@ public static class SelfTest
                 && epicGames is [{ Name: "Epic" }]
                 && added is [{ Name: "A2" }]
                 && library.Load().Count == 0
+                && SteamStoreClient.Check()
                 && EpicClient.Check()
                 && GogClient.Check()
                 && CheckSecrets(Path.Combine(root, "accounts", "a.bin"))

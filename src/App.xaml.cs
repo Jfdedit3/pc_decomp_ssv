@@ -90,6 +90,18 @@ public partial class App : Application
         {
             steam += " " + e.GetType().Name + " " + e.Message;
         }
+        try
+        {
+            using var session = await SteamSession.OpenAsync();
+            await session.LogOnAnonymousAsync();
+            steam += " LOGON_OK";
+            var games = await session.ReadGamesAsync(76561197960435530);
+            steam += " LIST_OK " + games.Count;
+        }
+        catch (Exception e)
+        {
+            steam += " LIST_FAIL " + e.ToString().ReplaceLineEndings(" ");
+        }
         var epic = await CheckPageAsync("EPIC", EpicClient.LoginUrl);
         var gog = await CheckPageAsync("GOG", GogClient.LoginUrl("test"));
         return string.Join(Environment.NewLine, steam, epic, gog);

@@ -85,7 +85,7 @@ public partial class SteamLoginWindow : Window, IAuthenticator
     private void Finish(AuthPollResult result)
     {
         if (closing.IsCancellationRequested || Account is not null) return;
-        Account = new SavedAccount(result.AccountName, result.RefreshToken);
+        Account = new SavedAccount(result.AccountName, result.RefreshToken, "", result.AccessToken);
         DialogResult = true;
     }
 

@@ -81,7 +81,8 @@ public abstract class StoreClient
         catch (Exception e) when (e is HttpRequestException or IOException or JsonException or TaskCanceledException
                                       or TimeoutException or InvalidOperationException or KeyNotFoundException)
         {
-            if (started == generation) Problem = "Bibliothèque indisponible, réessaie";
+            AppLog.Write(Name, e);
+            if (started == generation) Problem = "Jeux indisponibles : " + e.Message;
         }
     }
 

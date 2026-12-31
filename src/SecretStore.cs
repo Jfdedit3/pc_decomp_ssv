@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace ZNative;
 
-public sealed record SavedAccount(string Name, string RefreshToken, string UserId = "");
+public sealed record SavedAccount(string Name, string RefreshToken, string UserId = "", string AccessToken = "");
 
 public sealed class SecretStore(string file)
 {

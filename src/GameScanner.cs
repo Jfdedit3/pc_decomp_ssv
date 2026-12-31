@@ -117,6 +117,13 @@ public static class GameScanner
             ? value.GetString() ?? ""
             : "";
 
+    public static string? FindGogUninstaller(string id)
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\GOG.com\Games\" + id);
+        var command = (key?.GetValue("uninstallCommand") as string)?.Trim().Trim('"');
+        return File.Exists(command) ? command : null;
+    }
+
     private static List<Game> ScanGog()
     {
         var games = new List<Game>();

@@ -172,6 +172,68 @@ public partial class MainWindow : Window
         Open(game.Name, game.Target, game.WorkingDirectory);
     }
 
+    private async void OnUninstall(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: Game game } button) return;
+        button.IsEnabled = false;
+        try
+        {
+            if (game.Source == Sources.Steam) await UninstallSteamAsync(game);
+            else if (game.Source == Sources.Gog) UninstallGog(game);
+            else UninstallEpic(game);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Write("Désinstallation de " + game.Name, error);
+            MessageBox.Show(this, $"{game.Name} n'a pas pu être entièrement désinstallé. Ferme le jeu s'il est ouvert, puis réessaie.",
+                "z-native", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        button.IsEnabled = true;
+        await ScanAsync();
+    }
+
+    private async Task UninstallSteamAsync(Game game)
+    {
+        var found = await Task.Run(() => SteamUninstaller.Find(GameScanner.FindSteamPath(), game.Id["steam:".Length..]));
+        if (found is null) return;
+        var size = await Task.Run(() => SteamUninstaller.Measure(found));
+        var running = SteamRestart.IsRunning;
+        var text = $"Désinstaller {game.Name} ?\n\nLe dossier suivant sera supprimé définitivement ({Sizes.Format(size)}) :\n{found.Root}\n\n" +
+                   "Les sauvegardes rangées dans ce dossier seront perdues.";
+        if (running) text += "\n\nSteam va être fermé. Quitte d'abord les jeux Steam ouverts.";
+        if (MessageBox.Show(this, text, "z-native", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+            != MessageBoxResult.Yes) return;
+        if (running && !await SteamRestart.CloseSteamAsync())
+        {
+            MessageBox.Show(this, "Steam ne s'est pas fermé. Ferme-le toi-même, puis réessaie.", "z-native",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        await Task.Run(() => SteamUninstaller.Remove(found));
+    }
+
+    private void UninstallGog(Game game)
+    {
+        if (GameScanner.FindGogUninstaller(game.Id["gog:".Length..]) is not { } command)
+        {
+            MessageBox.Show(this, $"Le programme de désinstallation de {game.Name} est introuvable. Passe par les paramètres de Windows.",
+                "z-native", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        refreshOnReturn = true;
+        Open(game.Name, command, "");
+    }
+
+    private void UninstallEpic(Game game)
+    {
+        var answer = MessageBox.Show(this,
+            $"{game.Name} se désinstalle depuis la bibliothèque de l'appli Epic Games. L'ouvrir maintenant ?",
+            "z-native", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+        refreshOnReturn = true;
+        Open(Sources.Epic, "com.epicgames.launcher://library", "");
+    }
+
     private void StartInstall(Game game)
     {
         if (installs.TryGetValue(game.Id, out var existing))

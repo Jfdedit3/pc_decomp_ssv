@@ -329,7 +329,7 @@ public sealed class SteamInstaller(SteamSession session, string library)
         return offered.Count == 0 || offered.Contains(wanted) ? wanted : "english";
     }
 
-    private static string CheckFolder(string folder)
+    public static string CheckFolder(string folder)
     {
         if (folder.Length == 0 || folder is "." or ".." || folder.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             throw new IOException("Le dossier d'installation donné par Steam est invalide.");
@@ -436,6 +436,8 @@ public static class SteamRestart
         }
         return false;
     }
+
+    public static bool IsRunning => Running().Length > 0;
 
     private static Process[] Running() => Process.GetProcessesByName("steam");
 

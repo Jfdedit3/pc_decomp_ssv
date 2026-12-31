@@ -139,10 +139,14 @@ public partial class App : Application
             var third = new InstallProgress();
             await Task.Run(() => installer.InstallAsync(plan, third, CancellationToken.None));
             var repaired = before == Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(largest)));
-            var passed = first.Done == first.Total && first.Downloaded > 0 && second.Downloaded == 0 && second.Done == second.Total
-                && third.Downloaded > 0 && repaired && games.Count == 1 && !installer.CanDelete(plan);
+            var keptMarker = installer.CanDelete(plan);
+            step = "uninstall";
+            SteamUninstaller.Remove(SteamUninstaller.Find(library, "1007")!);
+            var removed = !Directory.Exists(root) && GameScanner.ScanSteam(library).Count == 0;
+            var passed = removed && first.Done == first.Total && first.Downloaded > 0 && second.Downloaded == 0 && second.Done == second.Total
+                && third.Downloaded > 0 && repaired && games.Count == 1 && !keptMarker;
             return $"INSTALL_{(passed ? "OK" : "FAIL")} {plan.Name} files={files.Length} size={plan.Size} first={first.Downloaded} " +
-                   $"second={second.Downloaded} third={third.Downloaded} repaired={repaired} scanned={games.Count}";
+                   $"second={second.Downloaded} third={third.Downloaded} repaired={repaired} scanned={games.Count} removed={removed}";
         }
         catch (Exception e)
         {

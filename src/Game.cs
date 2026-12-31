@@ -19,6 +19,9 @@ public sealed record Game
     public string Initial => Name.Length > 0 ? Name[..1].ToUpperInvariant() : "?";
 
     [JsonIgnore]
+    public bool CanUninstall => Installed && !IsCustom;
+
+    [JsonIgnore]
     public bool IsCustom => Source == Sources.Custom;
 }
 

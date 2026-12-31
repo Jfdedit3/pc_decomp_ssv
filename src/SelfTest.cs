@@ -52,7 +52,8 @@ public static class SelfTest
                 && EpicClient.Check()
                 && GogClient.Check()
                 && CheckSecrets(Path.Combine(root, "accounts", "a.bin"))
-                && CheckMerge();
+                && CheckMerge()
+                && SteamUninstaller.Check(root);
         }
         finally
         {

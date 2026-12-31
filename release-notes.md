@@ -1,7 +1,6 @@
 **Nouveautés**
-- Installation des jeux Steam directement dans z-native : choix du disque, progression, vitesse, arrêt et reprise
-- Steam ne sert plus qu'à lancer le jeu
-- Seuls les jeux que tu possèdes sur ton compte peuvent être téléchargés
+- Bouton « Désinstaller » sur les jeux installés, avec une confirmation avant toute suppression
+- Les jeux Steam sont supprimés directement par z-native ; GOG utilise le programme de désinstallation du jeu, Epic Games passe par son appli
 
 **Installation**
 Télécharge `z-native-setup.exe` et lance-le, même par-dessus une ancienne version. Windows 10 ou 11, 64 bits. L'appli n'est pas signée : si Windows affiche un avertissement, clique sur « Informations complémentaires », puis « Exécuter quand même ».

@@ -86,6 +86,9 @@
                                         <Button DockPanel.Dock="Right" Content="Retirer" Margin="8,0,0,0"
                                                 Click="OnRemove"
                                                 Visibility="{Binding IsCustom, Converter={StaticResource ShowWhenTrue}}" />
+                                        <Button DockPanel.Dock="Right" Content="Désinstaller" Margin="8,0,0,0" Padding="10,8"
+                                                Click="OnUninstall"
+                                                Visibility="{Binding CanUninstall, Converter={StaticResource ShowWhenTrue}}" />
                                         <Button Content="{Binding Action}" Style="{StaticResource PlayButton}" Click="OnPlay" />
                                     </DockPanel>
                                 </StackPanel>

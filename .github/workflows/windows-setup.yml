@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -67,3 +67,17 @@ jobs:
           path: out/z-native-setup.exe
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $version = ([xml](Get-Content src/ZNative.csproj)).SelectSingleNode("//Version").InnerText
+          $tag = "windows-v$version"
+          $known = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($known -contains $tag) { Write-Output "Release $tag already exists"; exit 0 }
+          gh release create $tag out/z-native-setup.exe --target $env:GITHUB_SHA --latest --title "z-native pour Windows $version" --notes-file release-notes.md
+          exit $LASTEXITCODE

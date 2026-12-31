@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private readonly StoreClient[] stores;
     private List<Game> installed = [];
     private List<Game> games = [];
+    private readonly Dictionary<string, InstallWindow> installs = [];
     private bool refreshOnReturn;
 
     public int VisibleGameCount => GameList.Items.Count;
@@ -137,19 +138,66 @@ public partial class MainWindow : Window
         await ScanAsync();
     }
 
-    private void OnPlay(object sender, RoutedEventArgs e)
+    private async void OnPlay(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not Game game) return;
         if (!game.Installed && !Launchers.IsInstalled(game.Source))
         {
+            var need = game.Source == Sources.Steam ? "lancer" : "installer";
             var answer = MessageBox.Show(this,
-                $"Pour installer {game.Name}, il faut l'application {game.Source} sur ce PC. Ouvrir sa page de téléchargement ?",
+                $"Pour {need} {game.Name}, il faut l'application {game.Source} sur ce PC. Ouvrir sa page de téléchargement ?",
                 "z-native", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (answer == MessageBoxResult.Yes) Open(game.Source, Launchers.DownloadPage(game.Source), "");
             return;
         }
+        if (!game.Installed && game.Source == Sources.Steam)
+        {
+            StartInstall(game);
+            return;
+        }
+        if (game.Installed && game.Source == Sources.Steam && SteamRestart.IsNeeded(game.Id["steam:".Length..]))
+        {
+            var answer = MessageBox.Show(this,
+                $"Steam doit redémarrer pour reconnaître {game.Name}. Le redémarrer maintenant ? Ferme d'abord les jeux Steam ouverts.",
+                "z-native", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes) return;
+            if (!await SteamRestart.CloseSteamAsync())
+            {
+                MessageBox.Show(this, "Steam ne s'est pas fermé. Ferme-le toi-même, puis clique de nouveau sur « Jouer ».",
+                    "z-native", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
         refreshOnReturn |= !game.Installed;
         Open(game.Name, game.Target, game.WorkingDirectory);
+    }
+
+    private void StartInstall(Game game)
+    {
+        if (installs.TryGetValue(game.Id, out var existing))
+        {
+            existing.Activate();
+            return;
+        }
+        if (stores[0].Account is not { } account)
+        {
+            MessageBox.Show(this, "Connecte-toi d'abord à Steam dans z-native.", "z-native", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var window = new InstallWindow(game, account) { Owner = this };
+        installs[game.Id] = window;
+        window.Installed += async () => await ScanAsync();
+        window.Closed += (_, _) => installs.Remove(game.Id);
+        window.Show();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (installs.Values.All(window => !window.IsRunning)) return;
+        e.Cancel = MessageBox.Show(this, "Un jeu est en cours de téléchargement. Quitter quand même ? Tu pourras le reprendre plus tard.",
+            "z-native", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes;
+        if (!e.Cancel) Application.Current.Shutdown();
     }
 
     private async void OnAccount(object sender, RoutedEventArgs e)

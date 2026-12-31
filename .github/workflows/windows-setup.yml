@@ -48,10 +48,12 @@ jobs:
           if (-not $app.WaitForExit(240000)) { $app.Kill(); Write-Output "::error::Self test timed out"; exit 1 }
           if ($app.ExitCode -ne 0) { Write-Output "::error::Self test exit $($app.ExitCode)"; exit 1 }
           Get-Content "$env:ZNATIVE_SHOTS\online.txt" | ForEach-Object { Write-Output "ONLINE $_" }
-          foreach ($shot in "main","steam") {
+          if (-not (Select-String -Quiet "^INSTALL_OK" "$env:ZNATIVE_SHOTS\online.txt")) { Write-Output "::error::Steam install test failed"; $failed = $true }
+          foreach ($shot in "main","steam","install") {
             $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:ZNATIVE_SHOTS\$shot.jpg"))
             for ($i = 0; $i -lt $data.Length; $i += 4000) { Write-Output "SHOT $shot $($data.Substring($i, [Math]::Min(4000, $data.Length - $i)))" }
           }
+          if ($failed) { exit 1 }
           Remove-Item Env:ZNATIVE_SHOTS
           $real = Start-Process "$dir\z-native.exe" -PassThru
           Start-Sleep 12

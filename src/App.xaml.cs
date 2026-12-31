@@ -45,10 +45,14 @@ public partial class App : Application
             var login = new SteamLoginWindow(false);
             login.DrawQr("https://example.com/exemple-de-code");
             login.Show();
+            var install = new InstallWindow(SelfTest.SampleGames()[0], null);
+            install.ShowSample();
+            install.Show();
             await Task.Delay(1500);
             if (Environment.GetEnvironmentVariable("ZNATIVE_SHOTS") is { Length: > 0 } output)
             {
                 Capture(window, Path.Combine(output, "main.jpg"));
+                Capture(install, Path.Combine(output, "install.jpg"));
                 Capture(login, Path.Combine(output, "steam.jpg"));
                 await File.WriteAllTextAsync(Path.Combine(output, "online.txt"), await CheckOnlineAsync());
             }
@@ -102,9 +106,52 @@ public partial class App : Application
         {
             steam += " LIST_FAIL " + e.ToString().ReplaceLineEndings(" ");
         }
+        steam += Environment.NewLine + await CheckInstallAsync();
         var epic = await CheckPageAsync("EPIC", EpicClient.LoginUrl);
         var gog = await CheckPageAsync("GOG", GogClient.LoginUrl("test"));
         return string.Join(Environment.NewLine, steam, epic, gog);
+    }
+
+    private static async Task<string> CheckInstallAsync()
+    {
+        var library = Path.Combine(Path.GetTempPath(), "z-native-library-" + Guid.NewGuid().ToString("N"));
+        var step = "open";
+        try
+        {
+            using var session = await SteamSession.OpenAsync();
+            await session.LogOnAnonymousAsync();
+            var installer = new SteamInstaller(session, library);
+            step = "prepare";
+            var plan = await Task.Run(() => installer.PrepareAsync(1007, CancellationToken.None));
+            step = "download";
+            var first = new InstallProgress();
+            await Task.Run(() => installer.InstallAsync(plan, first, CancellationToken.None));
+            var games = GameScanner.ScanSteam(library);
+            var root = Path.Combine(library, "steamapps", "common", plan.Folder);
+            var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
+            step = "resume";
+            var second = new InstallProgress();
+            await Task.Run(() => installer.InstallAsync(plan, second, CancellationToken.None));
+            step = "repair";
+            var largest = files.MaxBy(file => new FileInfo(file).Length)!;
+            var before = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(largest)));
+            using (var stream = File.OpenWrite(largest)) stream.Write(new byte[64]);
+            var third = new InstallProgress();
+            await Task.Run(() => installer.InstallAsync(plan, third, CancellationToken.None));
+            var repaired = before == Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(largest)));
+            var passed = first.Done == first.Total && first.Downloaded > 0 && second.Downloaded == 0 && second.Done == second.Total
+                && third.Downloaded > 0 && repaired && games.Count == 1 && !installer.CanDelete(plan);
+            return $"INSTALL_{(passed ? "OK" : "FAIL")} {plan.Name} files={files.Length} size={plan.Size} first={first.Downloaded} " +
+                   $"second={second.Downloaded} third={third.Downloaded} repaired={repaired} scanned={games.Count}";
+        }
+        catch (Exception e)
+        {
+            return $"INSTALL_FAIL {step} {e}".ReplaceLineEndings(" ");
+        }
+        finally
+        {
+            if (Directory.Exists(library)) Directory.Delete(library, true);
+        }
     }
 
     private static async Task<string> CheckPageAsync(string name, string url)

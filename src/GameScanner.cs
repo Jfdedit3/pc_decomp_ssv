@@ -37,20 +37,23 @@ public static class GameScanner
         return key?.GetValue("SteamPath") as string;
     }
 
-    public static List<Game> ScanSteam(string? steamPath)
+    public static List<string> FindSteamLibraries(string? steamPath)
     {
-        var games = new Dictionary<string, Game>();
         if (string.IsNullOrEmpty(steamPath) || !Directory.Exists(steamPath)) return [];
-        var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(steamPath) };
+        var libraries = new List<string> { Path.GetFullPath(steamPath) };
         var index = Path.Combine(steamPath, "steamapps", "libraryfolders.vdf");
         if (File.Exists(index))
         {
-            foreach (var path in ReadValues(File.ReadAllText(index), "path"))
-            {
-                if (Path.IsPathFullyQualified(path)) libraries.Add(Path.GetFullPath(path));
-            }
+            libraries.AddRange(ReadValues(File.ReadAllText(index), "path")
+                .Where(path => Path.IsPathFullyQualified(path) && Directory.Exists(path)).Select(Path.GetFullPath));
         }
-        foreach (var library in libraries)
+        return [.. libraries.Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+
+    public static List<Game> ScanSteam(string? steamPath)
+    {
+        var games = new Dictionary<string, Game>();
+        foreach (var library in FindSteamLibraries(steamPath))
         {
             var folder = Path.Combine(library, "steamapps");
             if (!Directory.Exists(folder)) continue;

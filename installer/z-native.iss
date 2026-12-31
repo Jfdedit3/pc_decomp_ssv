@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8C1B7E52-6E0B-4C3D-9B1A-2F6D5A90C7E4}
 AppName=z-native
-AppVersion=1.2.1
+AppVersion=1.3.0
 AppPublisher=z4trox
 DefaultDirName={autopf}\z-native
 DisableProgramGroupPage=yes
